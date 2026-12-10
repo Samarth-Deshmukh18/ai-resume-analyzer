@@ -90,6 +90,7 @@ async def upload_resume(
         "message": "Resume uploaded successfully",
         "resume_id": resume.id,
         "filename": resume.filename,
+        "text": resume.extracted_text,
     }
 
 @router.get("/")

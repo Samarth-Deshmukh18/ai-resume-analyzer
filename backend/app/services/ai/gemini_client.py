@@ -6,33 +6,19 @@ from app.core.config import settings
 
 
 class ResumeAnalysis(BaseModel):
-    overall_score: int = Field(
-        description="Overall resume quality score from 0 to 100."
-    )
+    overall_score: int = Field(description="Overall score (0-100)")
 
-    summary: str = Field(
-        description="A concise professional summary of the resume."
-    )
+    skills_score: int = Field(description="Skills section score (0-100)")
+    projects_score: int = Field(description="Projects section score (0-100)")
+    experience_score: int = Field(description="Experience section score (0-100)")
+    education_score: int = Field(description="Education section score (0-100)")
 
-    strengths: list[str] = Field(
-        description="The strongest aspects of the resume."
-    )
-
-    weaknesses: list[str] = Field(
-        description="Important weaknesses or problems in the resume."
-    )
-
-    skills_detected: list[str] = Field(
-        description="Technical and professional skills clearly detected in the resume."
-    )
-
-    missing_sections: list[str] = Field(
-        description="Important resume sections that are missing or inadequate."
-    )
-
-    suggestions: list[str] = Field(
-        description="Specific actionable improvements the candidate should make."
-    )
+    summary: str
+    strengths: list[str]
+    weaknesses: list[str]
+    skills_detected: list[str]
+    missing_sections: list[str]
+    suggestions: list[str]
 
 
 client = genai.Client(api_key=settings.gemini_api_key)
@@ -40,29 +26,31 @@ client = genai.Client(api_key=settings.gemini_api_key)
 
 async def analyze_resume(resume_text: str) -> ResumeAnalysis:
     prompt = f"""
-You are a professional resume and ATS analyst.
+You are an expert ATS Resume Analyzer.
 
-Analyze the following resume thoroughly.
+Analyze this resume and return ONLY valid JSON.
 
-Evaluate:
-- overall resume quality
-- ATS compatibility
-- clarity and professionalism
-- skills
-- experience/project presentation
-- missing or weak sections
-- actionable improvements
+Give:
+- overall_score
+- skills_score
+- projects_score
+- experience_score
+- education_score
+- summary
+- strengths
+- weaknesses
+- skills_detected
+- missing_sections
+- suggestions
 
-Be factual and specific. Do not invent information that is not present in the resume.
-
-Return the analysis strictly according to the provided response schema.
+Each score must be between 0 and 100.
 
 RESUME:
 {resume_text}
 """
 
     response = client.models.generate_content(
-        model="gemini-3.1-flash-lite",
+        model="gemini-3.5-flash-lite",
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
