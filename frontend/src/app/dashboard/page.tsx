@@ -236,7 +236,16 @@ export default function DashboardPage() {
 
   return (
     <main className="min-h-screen bg-zinc-100 p-8">
-      <div className="mb-4 flex justify-end">
+      <div className="mb-4 flex flex-wrap justify-end gap-3">
+        <button
+          type="button"
+          onClick={() => router.push("/history")}
+          disabled={uploading}
+          className="rounded-lg bg-zinc-900 px-4 py-2 text-white hover:bg-zinc-700 disabled:opacity-50"
+        >
+          Analysis History
+        </button>
+
         <button
           onClick={handleLogout}
           disabled={uploading}

@@ -285,3 +285,46 @@ async def get_analysis_history(
         }
         for analysis, filename in analyses
     ]
+@router.delete("/{analysis_id}")
+async def delete_analysis(
+    analysis_id: int,
+    current_user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    # Find the analysis and verify ownership
+    result = await db.execute(
+        select(Analysis)
+        .join(
+            Resume,
+            Analysis.resume_id == Resume.id,
+        )
+        .where(
+            Analysis.id == analysis_id,
+            Resume.user_id == current_user.id,
+        )
+    )
+
+    analysis = result.scalar_one_or_none()
+
+    if analysis is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Analysis not found",
+        )
+
+    try:
+        await db.delete(analysis)
+        await db.commit()
+
+    except Exception as exc:
+        await db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to delete analysis",
+        ) from exc
+
+    return {
+        "message": "Analysis deleted successfully",
+        "analysis_id": analysis_id,
+    }
