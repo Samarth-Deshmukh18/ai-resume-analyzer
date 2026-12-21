@@ -1,12 +1,17 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
 from app.models.resume import Resume
 from app.models.analysis import Analysis
-from app.services.ai.gemini_client import analyze_resume
+from app.services.resume_scoring import calculate_resume_score
+from app.services.ai.gemini_client import (
+    analyze_resume,
+    get_cache_version,
+)
 
 
 router = APIRouter(
@@ -15,17 +20,45 @@ router = APIRouter(
 )
 
 
+def format_list(items: list[str]) -> str:
+    return "\n".join(
+        f"- {item}" for item in items
+    )
+
+
+def analysis_response(
+    analysis: Analysis,
+    cached: bool = False,
+):
+    return {
+        "message": (
+            "Saved analysis retrieved successfully"
+            if cached
+            else "Resume analyzed successfully"
+        ),
+        "analysis_id": analysis.id,
+        "resume_id": analysis.resume_id,
+        "cached": cached,
+        "result": analysis.result_json,
+    }
+
+
 @router.post("/{resume_id}")
 async def create_analysis(
     resume_id: int,
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    user_id = current_user.id
+
+    # Verify resume ownership
     result = await db.execute(
-        select(Resume).where(
+        select(Resume)
+        .where(
             Resume.id == resume_id,
-            Resume.user_id == current_user.id,
+            Resume.user_id == user_id,
         )
+        .with_for_update()
     )
 
     resume = result.scalar_one_or_none()
@@ -36,45 +69,142 @@ async def create_analysis(
             detail="Resume not found",
         )
 
-    if not resume.extracted_text:
+    if not resume.extracted_text or not resume.extracted_text.strip():
         raise HTTPException(
             status_code=400,
             detail="No extracted text available for this resume",
         )
 
-    analysis_result = await analyze_resume(resume.extracted_text)
+    # Calculate deterministic resume scores
+    scoring = calculate_resume_score(
+        resume.extracted_text
+    )
 
-    analysis = Analysis(
-    resume_id=resume.id,
-    score=analysis_result.overall_score,
-    summary=analysis_result.summary,
-    skills_detected="\n".join(
-        f"- {item}" for item in analysis_result.skills_detected
-    ),
-    missing_sections="\n".join(
-        f"- {item}" for item in analysis_result.missing_sections
-    ),
-    strengths="\n".join(
-        f"- {item}" for item in analysis_result.strengths
-    ),
-    weaknesses="\n".join(
-        f"- {item}" for item in analysis_result.weaknesses
-    ),
-    suggestions="\n".join(
-        f"- {item}" for item in analysis_result.suggestions
-    ),
-)
+    # Generate the current cache version
+    cache_version = get_cache_version(
+        scoring["scoring_version"]
+    )
+
+    # Check for an existing compatible analysis
+    cache_query = select(Analysis).where(
+        Analysis.resume_id == resume_id,
+        Analysis.cache_version == cache_version,
+    )
+
+    result = await db.execute(cache_query)
+    existing_analysis = result.scalars().first()
+
+    if (
+        existing_analysis is not None
+        and existing_analysis.result_json is not None
+    ):
+        response = analysis_response(
+            existing_analysis,
+            cached=True,
+        )
+
+        await db.commit()
+
+        return response
+
+    # Generate AI feedback only when necessary
+    try:
+        analysis_result = await analyze_resume(
+            resume.extracted_text,
+            scoring=scoring,
+        )
+
+    except Exception as exc:
+        await db.rollback()
+
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                "Unable to generate AI feedback. "
+                "Please try again later."
+            ),
+        ) from exc
+
+    # Create or update the analysis record
+    analysis = (
+        existing_analysis
+        if existing_analysis is not None
+        else Analysis(resume_id=resume_id)
+    )
+
+    analysis.score = analysis_result.overall_score
+    analysis.summary = analysis_result.summary
+
+    analysis.skills_detected = format_list(
+        analysis_result.skills_detected
+    )
+
+    analysis.missing_sections = format_list(
+        analysis_result.missing_sections
+    )
+
+    analysis.strengths = format_list(
+        analysis_result.strengths
+    )
+
+    analysis.weaknesses = format_list(
+        analysis_result.weaknesses
+    )
+
+    analysis.suggestions = format_list(
+        analysis_result.suggestions
+    )
+
+    analysis.scoring_version = (
+        analysis_result.scoring_version
+    )
+
+    analysis.cache_version = cache_version
+
+    analysis.result_json = analysis_result.model_dump(
+        mode="json"
+    )
 
     db.add(analysis)
-    await db.commit()
+
+    try:
+        await db.commit()
+
+    except IntegrityError as exc:
+        await db.rollback()
+
+        result = await db.execute(cache_query)
+        existing_analysis = result.scalars().first()
+
+        if (
+            existing_analysis is not None
+            and existing_analysis.result_json is not None
+        ):
+            return analysis_response(
+                existing_analysis,
+                cached=True,
+            )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to save resume analysis",
+        ) from exc
+
+    except Exception as exc:
+        await db.rollback()
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to save resume analysis",
+        ) from exc
+
     await db.refresh(analysis)
 
-    return {
-        "message": "Resume analyzed successfully",
-        "analysis_id": analysis.id,
-        "resume_id": resume.id,
-        "result": analysis_result.model_dump(),
-    }
+    return analysis_response(
+        analysis,
+        cached=False,
+    )
+
 
 @router.get("/{resume_id}")
 async def get_analysis(
@@ -83,27 +213,20 @@ async def get_analysis(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Resume).where(
+        select(Analysis)
+        .join(
+            Resume,
+            Analysis.resume_id == Resume.id,
+        )
+        .where(
             Resume.id == resume_id,
             Resume.user_id == current_user.id,
         )
-    )
-
-    resume = result.scalar_one_or_none()
-
-    if resume is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Resume not found",
-        )
-
-    result = await db.execute(
-        select(Analysis)
-        .where(Analysis.resume_id == resume_id)
         .order_by(Analysis.id.desc())
+        .limit(1)
     )
 
-    analysis = result.scalars().first()
+    analysis = result.scalar_one_or_none()
 
     if analysis is None:
         raise HTTPException(
@@ -117,11 +240,14 @@ async def get_analysis(
         "score": analysis.score,
         "summary": analysis.summary,
         "skills_detected": analysis.skills_detected,
-     "missing_sections": analysis.missing_sections,
+        "missing_sections": analysis.missing_sections,
         "strengths": analysis.strengths,
         "weaknesses": analysis.weaknesses,
         "suggestions": analysis.suggestions,
+        "scoring_version": analysis.scoring_version,
+        "result": analysis.result_json,
     }
+
 
 @router.get("/")
 async def get_analysis_history(
@@ -129,25 +255,33 @@ async def get_analysis_history(
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(Analysis)
-        .join(Resume, Analysis.resume_id == Resume.id)
-        .where(Resume.user_id == current_user.id)
+        select(Analysis, Resume.filename)
+        .join(
+            Resume,
+            Analysis.resume_id == Resume.id,
+        )
+        .where(
+            Resume.user_id == current_user.id
+        )
         .order_by(Analysis.id.desc())
     )
 
-    analyses = result.scalars().all()
+    analyses = result.all()
 
     return [
         {
             "analysis_id": analysis.id,
             "resume_id": analysis.resume_id,
+            "filename": filename,
             "score": analysis.score,
-            "Summary": analysis.summary,
+            "summary": analysis.summary,
             "skills_detected": analysis.skills_detected,
             "missing_sections": analysis.missing_sections,
             "strengths": analysis.strengths,
             "weaknesses": analysis.weaknesses,
             "suggestions": analysis.suggestions,
+            "scoring_version": analysis.scoring_version,
+            "result": analysis.result_json,
         }
-        for analysis in analyses
+        for analysis, filename in analyses
     ]

@@ -1,3 +1,5 @@
+import asyncio
+
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
@@ -8,6 +10,10 @@ from app.services.resume_scoring import (
     extract_sections,
     score_experience_projects,
 )
+
+
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+FEEDBACK_VERSION = "1.0"
 
 
 class ResumeFeedback(BaseModel):
@@ -30,18 +36,38 @@ class ResumeAnalysis(ResumeFeedback):
     breakdown: dict
 
 
-client = genai.Client(api_key=settings.gemini_api_key)
+client = genai.Client(
+    api_key=settings.gemini_api_key
+)
 
 
-def to_percentage(category: dict) -> int:
-    return round(
-        category["score"] / category["max_score"] * 100
+def get_cache_version(scoring_version: str) -> str:
+    return (
+        f"scoring-{scoring_version}:"
+        f"feedback-{FEEDBACK_VERSION}:"
+        f"{GEMINI_MODEL}"
     )
 
 
-async def analyze_resume(resume_text: str) -> ResumeAnalysis:
+def to_percentage(category: dict) -> int:
+    maximum = category["max_score"]
 
-    scoring = calculate_resume_score(resume_text)
+    if maximum <= 0:
+        return 0
+
+    return round(
+        category["score"] / maximum * 100
+    )
+
+
+async def analyze_resume(
+    resume_text: str,
+    scoring: dict | None = None,
+) -> ResumeAnalysis:
+
+    if scoring is None:
+        scoring = calculate_resume_score(resume_text)
+
     breakdown = scoring["breakdown"]
     sections = extract_sections(resume_text)
 
@@ -86,14 +112,22 @@ RESUME CONTENT:
 {resume_text}
 """
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=ResumeFeedback,
+    response = await asyncio.wait_for(
+        client.aio.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=ResumeFeedback,
+            ),
         ),
+        timeout=90,
     )
+
+    if not response.text:
+        raise ValueError(
+            "AI returned an empty analysis."
+        )
 
     feedback = ResumeFeedback.model_validate_json(
         response.text
