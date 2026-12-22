@@ -22,6 +22,7 @@ async function getErrorMessage(
 
 export default function DashboardPage() {
   const router = useRouter();
+
   const fileInputRef = useRef<HTMLInputElement>(null);
   const requestInProgress = useRef(false);
 
@@ -37,10 +38,19 @@ export default function DashboardPage() {
   const [weaknesses, setWeaknesses] = useState("");
   const [suggestions, setSuggestions] = useState("");
 
-  const [skillsScore, setSkillsScore] = useState<number | null>(null);
-  const [projectsScore, setProjectsScore] = useState<number | null>(null);
-  const [experienceScore, setExperienceScore] = useState<number | null>(null);
-  const [educationScore, setEducationScore] = useState<number | null>(null);
+  const [skillsScore, setSkillsScore] =
+    useState<number | null>(null);
+
+  const [projectsScore, setProjectsScore] =
+    useState<number | null>(null);
+
+  const [experienceScore, setExperienceScore] =
+    useState<number | null>(null);
+
+  const [educationScore, setEducationScore] =
+    useState<number | null>(null);
+
+  // Authentication check
 
   useEffect(() => {
     const token = localStorage.getItem("token");
@@ -50,20 +60,27 @@ export default function DashboardPage() {
     }
   }, [router]);
 
+  // Logout
+
   const handleLogout = () => {
     localStorage.removeItem("token");
     router.replace("/login");
   };
+
+  // Handle expired sessions
 
   const handleSessionExpired = () => {
     localStorage.removeItem("token");
     router.replace("/login");
   };
 
+  // Upload and analyze resume
+
   const handleUpload = async () => {
     if (!file || requestInProgress.current) return;
 
     setError("");
+    setStatus("");
 
     const token = localStorage.getItem("token");
 
@@ -72,19 +89,31 @@ export default function DashboardPage() {
       return;
     }
 
+    // Validate file extension
+
     if (!/\.(pdf|docx)$/i.test(file.name)) {
       setError("Please select a PDF or DOCX file.");
       return;
     }
+
+    // Validate file size
 
     if (file.size > 5 * 1024 * 1024) {
       setError("Resume file size must not exceed 5 MB.");
       return;
     }
 
+    if (file.size === 0) {
+      setError("The selected file is empty.");
+      return;
+    }
+
     requestInProgress.current = true;
+
     setUploading(true);
     setStatus("Uploading resume...");
+
+    // Reset previous analysis
 
     setResumeName("");
     setScore(null);
@@ -99,7 +128,10 @@ export default function DashboardPage() {
 
     try {
       const formData = new FormData();
+
       formData.append("file", file);
+
+      // Upload resume to backend
 
       const uploadRes = await fetch(
         `${API_URL}/resumes/upload`,
@@ -138,7 +170,14 @@ export default function DashboardPage() {
       }
 
       setResumeName(uploadData.filename || file.name);
-      setStatus("Analyzing resume...");
+
+      setStatus(
+        uploadData.duplicate
+          ? "Existing resume found. Checking saved analysis..."
+          : "Analyzing resume..."
+      );
+
+      // Request resume analysis
 
       const analysisRes = await fetch(
         `${API_URL}/analysis/${uploadData.resume_id}`,
@@ -167,10 +206,14 @@ export default function DashboardPage() {
       const analysisData = await analysisRes.json();
       const result = analysisData?.result;
 
+      // Validate analysis response
+
       if (
         !result ||
         typeof result.overall_score !== "number" ||
-        !Number.isFinite(result.overall_score)
+        !Number.isFinite(result.overall_score) ||
+        result.overall_score < 0 ||
+        result.overall_score > 100
       ) {
         throw new Error(
           "The server returned an invalid analysis result."
@@ -197,6 +240,8 @@ export default function DashboardPage() {
           : ""
       );
 
+      // Validate individual category scores
+
       const validPercentage = (value: unknown) =>
         typeof value === "number" &&
         Number.isFinite(value) &&
@@ -205,12 +250,29 @@ export default function DashboardPage() {
           ? value
           : null;
 
-      setSkillsScore(validPercentage(result.skills_score));
-      setProjectsScore(validPercentage(result.projects_score));
-      setExperienceScore(validPercentage(result.experience_score));
-      setEducationScore(validPercentage(result.education_score));
+      setSkillsScore(
+        validPercentage(result.skills_score)
+      );
 
-      setStatus("Resume analyzed successfully.");
+      setProjectsScore(
+        validPercentage(result.projects_score)
+      );
+
+      setExperienceScore(
+        validPercentage(result.experience_score)
+      );
+
+      setEducationScore(
+        validPercentage(result.education_score)
+      );
+
+      // Display success notification
+
+      setStatus(
+        analysisData.cached
+          ? "Saved analysis retrieved successfully."
+          : "Resume analyzed successfully."
+      );
 
     } catch (err) {
       setStatus("");
@@ -236,7 +298,20 @@ export default function DashboardPage() {
 
   return (
     <main className="min-h-screen bg-zinc-100 p-8">
+
+      {/* Navigation buttons */}
+
       <div className="mb-4 flex flex-wrap justify-end gap-3">
+
+        <button
+          type="button"
+          onClick={() => router.push("/resumes")}
+          disabled={uploading}
+          className="rounded-lg bg-zinc-900 px-4 py-2 text-white hover:bg-zinc-700 disabled:opacity-50"
+        >
+          My Resumes
+        </button>
+
         <button
           type="button"
           onClick={() => router.push("/history")}
@@ -247,22 +322,33 @@ export default function DashboardPage() {
         </button>
 
         <button
+          type="button"
           onClick={handleLogout}
           disabled={uploading}
-          className="rounded-lg bg-red-600 px-4 py-2 text-white disabled:opacity-50"
+          className="rounded-lg bg-red-600 px-4 py-2 text-white hover:bg-red-700 disabled:opacity-50"
         >
           Logout
         </button>
+
       </div>
+
+      {/* Dashboard heading */}
 
       <h1 className="text-3xl font-bold text-black">
         Welcome to Dashboard
       </h1>
 
+      {/* Resume upload */}
+
       <div className="mt-8 rounded-xl bg-white p-6 shadow">
+
         <h2 className="text-xl font-semibold text-black">
           Upload Resume
         </h2>
+
+        <p className="mt-2 text-sm text-zinc-600">
+          Supported formats: PDF and DOCX. Maximum size: 5 MB.
+        </p>
 
         <input
           ref={fileInputRef}
@@ -272,39 +358,50 @@ export default function DashboardPage() {
           onChange={(e) => {
             setFile(e.target.files?.[0] || null);
             setError("");
+            setStatus("");
           }}
           className="hidden"
         />
 
         <div className="mt-4 flex flex-wrap gap-3">
+
           <button
+            type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
-            className="rounded-lg border border-black px-4 py-2 text-black disabled:opacity-50"
+            className="rounded-lg border border-black px-4 py-2 text-black hover:bg-zinc-100 disabled:opacity-50"
           >
             Choose Resume
           </button>
 
           <button
+            type="button"
             onClick={handleUpload}
             disabled={!file || uploading}
-            className="rounded-lg bg-black px-4 py-2 text-white disabled:bg-zinc-400"
+            className="rounded-lg bg-black px-4 py-2 text-white hover:bg-zinc-800 disabled:cursor-not-allowed disabled:bg-zinc-400"
           >
             {uploading ? "Processing..." : "Upload Resume"}
           </button>
+
         </div>
 
-        <p className="mt-3 text-sm text-zinc-600">
+        {/* Selected filename */}
+
+        <p className="mt-3 break-all text-sm text-zinc-600">
           {file
             ? `Selected: ${file.name}`
             : "No resume selected"}
         </p>
 
+        {/* Uploaded filename */}
+
         {resumeName && (
-          <p className="mt-2 text-sm text-zinc-600">
+          <p className="mt-2 break-all text-sm text-zinc-600">
             Uploaded: {resumeName}
           </p>
         )}
+
+        {/* Status notification */}
 
         {status && (
           <p
@@ -319,6 +416,8 @@ export default function DashboardPage() {
           </p>
         )}
 
+        {/* Error notification */}
+
         {error && (
           <p
             role="alert"
@@ -327,9 +426,13 @@ export default function DashboardPage() {
             {error}
           </p>
         )}
+
       </div>
 
+      {/* Overall resume score */}
+
       <div className="mt-8 rounded-xl bg-white p-6 shadow">
+
         <h2 className="text-xl font-semibold text-black">
           Resume Score
         </h2>
@@ -337,36 +440,50 @@ export default function DashboardPage() {
         <p className="mt-4 text-5xl font-bold text-black">
           {score !== null ? `${score}/100` : "--"}
         </p>
+
       </div>
 
+      {/* ATS breakdown */}
+
       <div className="mt-8 rounded-xl bg-white p-6 shadow">
+
         <h2 className="mb-4 text-xl font-semibold text-black">
           ATS Breakdown
         </h2>
 
         {scoreCategories.map(({ label, value }) => (
           <div key={label} className="mb-4">
+
             <div className="mb-1 flex justify-between text-black">
+
               <span>{label}</span>
 
               <span>
                 {value !== null ? `${value}%` : "--"}
               </span>
+
             </div>
 
-            <div className="h-3 rounded-full bg-zinc-200">
+            <div className="h-3 overflow-hidden rounded-full bg-zinc-200">
+
               {value !== null && (
                 <div
-                  className="h-3 rounded-full bg-green-600"
+                  className="h-3 rounded-full bg-green-600 transition-all duration-500"
                   style={{ width: `${value}%` }}
                 />
               )}
+
             </div>
+
           </div>
         ))}
+
       </div>
 
+      {/* Resume strengths */}
+
       <div className="mt-8 rounded-xl bg-white p-6 shadow">
+
         <h2 className="text-xl font-semibold text-black">
           Strengths
         </h2>
@@ -374,9 +491,13 @@ export default function DashboardPage() {
         <pre className="mt-4 whitespace-pre-wrap break-words font-sans text-black">
           {strengths || "Upload a resume to see AI strengths."}
         </pre>
+
       </div>
 
+      {/* Resume weaknesses */}
+
       <div className="mt-8 rounded-xl bg-white p-6 shadow">
+
         <h2 className="text-xl font-semibold text-black">
           Weaknesses
         </h2>
@@ -384,9 +505,13 @@ export default function DashboardPage() {
         <pre className="mt-4 whitespace-pre-wrap break-words font-sans text-black">
           {weaknesses || "Upload a resume to see AI weaknesses."}
         </pre>
+
       </div>
 
+      {/* AI suggestions */}
+
       <div className="mt-8 rounded-xl bg-white p-6 shadow">
+
         <h2 className="text-xl font-semibold text-black">
           AI Suggestions
         </h2>
@@ -394,7 +519,9 @@ export default function DashboardPage() {
         <pre className="mt-4 whitespace-pre-wrap break-words font-sans text-black">
           {suggestions || "Upload a resume to receive AI suggestions."}
         </pre>
+
       </div>
+
     </main>
   );
 }

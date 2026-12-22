@@ -31,6 +31,7 @@ export default function ResumesPage() {
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
   const [search, setSearch] = useState("");
 
   const [selectedResumeId, setSelectedResumeId] =
@@ -44,6 +45,9 @@ export default function ResumesPage() {
 
   const [analysisError, setAnalysisError] =
     useState("");
+
+  const [deletingId, setDeletingId] =
+    useState<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -104,13 +108,17 @@ export default function ResumesPage() {
     return () => controller.abort();
   }, [router]);
 
+  // Logout
+
   const handleLogout = () => {
     localStorage.removeItem("token");
     router.replace("/login");
   };
 
+  // Retrieve saved analysis
+
   const handleViewAnalysis = async (resumeId: number) => {
-    if (loadingAnalysis) return;
+    if (loadingAnalysis || deletingId !== null) return;
 
     if (selectedResumeId === resumeId) {
       setSelectedResumeId(null);
@@ -143,8 +151,7 @@ export default function ResumesPage() {
       );
 
       if (response.status === 401) {
-        localStorage.removeItem("token");
-        router.replace("/login");
+        handleLogout();
         return;
       }
 
@@ -171,6 +178,89 @@ export default function ResumesPage() {
       setLoadingAnalysis(false);
     }
   };
+
+  // Delete resume and its associated records
+
+  const handleDeleteResume = async (resume: Resume) => {
+    if (deletingId !== null || loadingAnalysis) return;
+
+    const confirmed = window.confirm(
+      `Permanently delete "${resume.filename}"?\n\n` +
+      `Resume ID: ${resume.id}\n\n` +
+      "This will permanently delete:\n" +
+      "- The original resume file\n" +
+      "- All associated resume analyses\n" +
+      "- All associated job matches\n\n" +
+      "This action cannot be undone."
+    );
+
+    if (!confirmed) return;
+
+    const token = localStorage.getItem("token");
+
+    if (!token) {
+      router.replace("/login");
+      return;
+    }
+
+    setDeletingId(resume.id);
+    setError("");
+    setSuccess("");
+
+    try {
+      const response = await fetch(
+        `${API_URL}/resumes/${resume.id}`,
+        {
+          method: "DELETE",
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        }
+      );
+
+      if (response.status === 401) {
+        handleLogout();
+        return;
+      }
+
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+
+        throw new Error(
+          typeof data?.detail === "string"
+            ? data.detail
+            : "Failed to delete resume."
+        );
+      }
+
+      setResumes((previous) =>
+        previous.filter(
+          (item) => item.id !== resume.id
+        )
+      );
+
+      if (selectedResumeId === resume.id) {
+        setSelectedResumeId(null);
+        setAnalysis(null);
+        setAnalysisError("");
+      }
+
+      setSuccess(
+        `${resume.filename} deleted successfully.`
+      );
+
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Unable to delete resume. Please try again."
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  // Search resumes
 
   const filteredResumes = resumes.filter((resume) =>
     resume.filename
@@ -237,7 +327,7 @@ export default function ResumesPage() {
           </div>
         )}
 
-        {/* Error message */}
+        {/* Error notification */}
 
         {error && (
           <div
@@ -245,6 +335,17 @@ export default function ResumesPage() {
             className="mb-5 rounded-xl border border-red-200 bg-red-50 p-5 text-red-700"
           >
             {error}
+          </div>
+        )}
+
+        {/* Success notification */}
+
+        {success && (
+          <div
+            role="status"
+            className="mb-5 rounded-xl border border-green-200 bg-green-50 p-5 text-green-700"
+          >
+            {success}
           </div>
         )}
 
@@ -271,7 +372,7 @@ export default function ResumesPage() {
 
         {/* Resume management */}
 
-        {!loading && !error && resumes.length > 0 && (
+        {!loading && resumes.length > 0 && (
           <>
             <div className="mb-6 flex flex-wrap items-center justify-between gap-5 rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
               <div>
@@ -292,7 +393,7 @@ export default function ResumesPage() {
               </button>
             </div>
 
-            {/* Search */}
+            {/* Search bar */}
 
             <div className="mb-6">
               <input
@@ -358,12 +459,17 @@ export default function ResumesPage() {
                       </div>
                     </div>
 
+                    {/* Action buttons */}
+
                     <div className="flex flex-wrap gap-3">
                       <button
                         onClick={() =>
                           handleViewAnalysis(resume.id)
                         }
-                        disabled={loadingAnalysis}
+                        disabled={
+                          loadingAnalysis ||
+                          deletingId !== null
+                        }
                         aria-expanded={
                           selectedResumeId === resume.id
                         }
@@ -372,6 +478,22 @@ export default function ResumesPage() {
                         {selectedResumeId === resume.id
                           ? "Hide Analysis"
                           : "View Analysis"}
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          handleDeleteResume(resume)
+                        }
+                        disabled={
+                          deletingId !== null ||
+                          loadingAnalysis
+                        }
+                        aria-label={`Delete ${resume.filename}, resume ${resume.id}`}
+                        className="rounded-lg border border-red-300 px-4 py-2 text-sm font-medium text-red-600 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {deletingId === resume.id
+                          ? "Deleting..."
+                          : "Delete"}
                       </button>
                     </div>
                   </div>
