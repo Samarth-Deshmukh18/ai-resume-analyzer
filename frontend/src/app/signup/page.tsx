@@ -14,8 +14,10 @@ export default function SignupPage() {
 
   const requestInProgress = useRef(false);
 
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+
   const [confirmPassword, setConfirmPassword] =
     useState("");
 
@@ -37,6 +39,24 @@ export default function SignupPage() {
     setError("");
 
     const trimmedEmail = email.trim();
+
+    const cleanedName = fullName
+      .trim()
+      .replace(/\s+/g, " ");
+
+    // Validate full name
+
+    if (!cleanedName) {
+      setError("Please enter your full name.");
+      return;
+    }
+
+    if (Array.from(cleanedName).length > 100) {
+      setError(
+        "Full name must not exceed 100 characters."
+      );
+      return;
+    }
 
     // Validate email
 
@@ -73,6 +93,8 @@ export default function SignupPage() {
       return;
     }
 
+    // Prevent duplicate registration requests
+
     requestInProgress.current = true;
     setLoading(true);
 
@@ -85,6 +107,7 @@ export default function SignupPage() {
             "Content-Type": "application/json",
           },
           body: JSON.stringify({
+            full_name: cleanedName,
             email: trimmedEmail,
             password: password,
           }),
@@ -110,7 +133,15 @@ export default function SignupPage() {
 
       if (response.status === 422) {
         throw new Error(
-          "Please enter a valid email address and password."
+          "Please enter valid registration details."
+        );
+      }
+
+      // Handle rate limiting
+
+      if (response.status === 429) {
+        throw new Error(
+          "Too many registration attempts. Please try again later."
         );
       }
 
@@ -163,6 +194,8 @@ export default function SignupPage() {
     }
   };
 
+  // Page layout
+
   return (
     <main className="flex min-h-screen items-center justify-center bg-zinc-100 px-5 py-10 text-zinc-900">
 
@@ -199,7 +232,35 @@ export default function SignupPage() {
             className="mt-7 space-y-5"
           >
 
-            {/* Email */}
+            {/* Full name */}
+
+            <div>
+              <label
+                htmlFor="fullName"
+                className="mb-2 block text-sm font-medium"
+              >
+                Full name
+              </label>
+
+              <input
+                id="fullName"
+                name="fullName"
+                type="text"
+                autoComplete="name"
+                placeholder="Enter your full name"
+                value={fullName}
+                maxLength={100}
+                required
+                disabled={loading}
+                onChange={(event) => {
+                  setFullName(event.target.value);
+                  setError("");
+                }}
+                className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
+              />
+            </div>
+
+            {/* Email address */}
 
             <div>
               <label
@@ -288,7 +349,7 @@ export default function SignupPage() {
               />
             </div>
 
-            {/* Show password */}
+            {/* Show passwords */}
 
             <div className="flex items-center gap-2">
               <input
@@ -321,7 +382,7 @@ export default function SignupPage() {
               </div>
             )}
 
-            {/* Submit button */}
+            {/* Create account button */}
 
             <button
               type="submit"
