@@ -305,6 +305,15 @@ export default function DashboardPage() {
 
         <button
           type="button"
+          onClick={() => router.push("/job-match")}
+          disabled={uploading}
+          className="rounded-lg bg-zinc-900 px-4 py-2 text-white hover:bg-zinc-700 disabled:opacity-50"
+        >
+          Job Match
+        </button>
+
+        <button
+          type="button"
           onClick={() => router.push("/resumes")}
           disabled={uploading}
           className="rounded-lg bg-zinc-900 px-4 py-2 text-white hover:bg-zinc-700 disabled:opacity-50"
