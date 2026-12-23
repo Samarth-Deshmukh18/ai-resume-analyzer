@@ -3,7 +3,16 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
-const API_URL = "http://127.0.0.1:8000/api/v1";
+const API_URL =
+  process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") ||
+  "http://127.0.0.1:8000/api/v1";
+
+const MIN_DESCRIPTION_LENGTH = 50;
+const MAX_DESCRIPTION_LENGTH = 15000;
+
+// ----------------------------------------
+// TypeScript interfaces
+// ----------------------------------------
 
 interface Resume {
   id: number;
@@ -32,8 +41,169 @@ interface JobMatchResult {
   breakdown: MatchBreakdown;
 }
 
+// ----------------------------------------
+// Validation helpers
+// ----------------------------------------
+
+function isStringArray(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item) => typeof item === "string")
+  );
+}
+
+function isRecord(
+  value: unknown
+): value is Record<string, unknown> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value)
+  );
+}
+
+function isValidPercentage(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= 100
+  );
+}
+
+function isValidCount(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0
+  );
+}
+
+function isValidResume(value: unknown): value is Resume {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    typeof value.id === "number" &&
+    Number.isInteger(value.id) &&
+    value.id > 0 &&
+    typeof value.filename === "string" &&
+    (
+      typeof value.extracted_text === "string" ||
+      value.extracted_text === null
+    )
+  );
+}
+
+function isValidMatchResult(
+  value: unknown
+): value is JobMatchResult {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  const breakdown = value.breakdown;
+
+  if (!isRecord(breakdown)) {
+    return false;
+  }
+
+  return (
+    isValidPercentage(value.match_score) &&
+    typeof value.match_level === "string" &&
+    isStringArray(value.matching_skills) &&
+    isStringArray(value.missing_skills) &&
+    isStringArray(value.additional_skills) &&
+    isStringArray(value.job_skills) &&
+    isStringArray(value.resume_skills) &&
+    typeof value.experience_alignment === "string" &&
+    isStringArray(value.suggestions) &&
+    typeof value.scoring_version === "string" &&
+    isValidCount(breakdown.total_job_skills) &&
+    isValidCount(breakdown.total_matching_skills) &&
+    isValidCount(breakdown.total_missing_skills) &&
+    isValidPercentage(
+      breakdown.skill_coverage_percentage
+    )
+  );
+}
+
+// ----------------------------------------
+// API error handling
+// ----------------------------------------
+
+async function getErrorMessage(
+  response: Response,
+  fallback: string
+): Promise<string> {
+  try {
+    const data = await response.json();
+
+    if (typeof data?.detail === "string") {
+      return data.detail;
+    }
+
+    if (Array.isArray(data?.detail)) {
+      const messages = data.detail
+        .map((item: unknown) => {
+          if (
+            isRecord(item) &&
+            typeof item.msg === "string"
+          ) {
+            return item.msg;
+          }
+
+          return "";
+        })
+        .filter(Boolean);
+
+      if (messages.length > 0) {
+        return messages.join(" ");
+      }
+    }
+
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+// ----------------------------------------
+// Score styling
+// ----------------------------------------
+
+function getScoreColor(score: number) {
+  if (score >= 80) {
+    return "text-green-700";
+  }
+
+  if (score >= 60) {
+    return "text-amber-700";
+  }
+
+  return "text-red-700";
+}
+
+function getProgressColor(score: number) {
+  if (score >= 80) {
+    return "bg-green-600";
+  }
+
+  if (score >= 60) {
+    return "bg-amber-500";
+  }
+
+  return "bg-red-500";
+}
+
+// ----------------------------------------
+// Main job match page
+// ----------------------------------------
+
 export default function JobMatchPage() {
   const router = useRouter();
+
   const requestInProgress = useRef(false);
 
   const [resumes, setResumes] = useState<Resume[]>([]);
@@ -48,12 +218,20 @@ export default function JobMatchPage() {
     useState<JobMatchResult | null>(null);
 
   const [loading, setLoading] = useState(true);
+
   const [matching, setMatching] = useState(false);
+
   const [error, setError] = useState("");
+
   const [status, setStatus] = useState("");
+
   const [loadError, setLoadError] = useState("");
 
+  const [refreshKey, setRefreshKey] = useState(0);
+
+  // ----------------------------------------
   // Retrieve uploaded resumes
+  // ----------------------------------------
 
   useEffect(() => {
     const controller = new AbortController();
@@ -66,6 +244,9 @@ export default function JobMatchPage() {
         return;
       }
 
+      setLoading(true);
+      setLoadError("");
+
       try {
         const response = await fetch(
           `${API_URL}/resumes/`,
@@ -74,6 +255,7 @@ export default function JobMatchPage() {
             headers: {
               Authorization: `Bearer ${token}`,
             },
+            cache: "no-store",
             signal: controller.signal,
           }
         );
@@ -85,23 +267,40 @@ export default function JobMatchPage() {
         }
 
         if (!response.ok) {
-          throw new Error("Unable to load resumes.");
-        }
-
-        const data: Resume[] = await response.json();
-
-        if (!Array.isArray(data)) {
-          throw new Error("Invalid resume data.");
-        }
-
-        setResumes(data);
-
-      } catch {
-        if (!controller.signal.aborted) {
-          setLoadError(
-            "Unable to load your resumes. Please refresh the page."
+          throw new Error(
+            await getErrorMessage(
+              response,
+              "Unable to load your resumes."
+            )
           );
         }
+
+        const data: unknown = await response.json();
+
+        if (
+          !Array.isArray(data) ||
+          !data.every(isValidResume)
+        ) {
+          throw new Error(
+            "The server returned invalid resume data."
+          );
+        }
+
+        if (!controller.signal.aborted) {
+          setResumes(data);
+        }
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return;
+        }
+
+        setLoadError(
+          err instanceof TypeError
+            ? "Unable to connect to the server. Please try again."
+            : err instanceof Error
+              ? err.message
+              : "Unable to load your resumes."
+        );
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false);
@@ -111,17 +310,23 @@ export default function JobMatchPage() {
 
     fetchResumes();
 
-    return () => controller.abort();
-  }, [router]);
+    return () => {
+      controller.abort();
+    };
+  }, [router, refreshKey]);
 
+  // ----------------------------------------
   // Logout
+  // ----------------------------------------
 
   const handleLogout = () => {
     localStorage.removeItem("token");
     router.replace("/login");
   };
 
+  // ----------------------------------------
   // Reset previous results
+  // ----------------------------------------
 
   const clearResults = () => {
     setResult(null);
@@ -129,10 +334,28 @@ export default function JobMatchPage() {
     setStatus("");
   };
 
+  // ----------------------------------------
+  // Reset complete form
+  // ----------------------------------------
+
+  const handleClear = () => {
+    if (requestInProgress.current) {
+      return;
+    }
+
+    setSelectedResumeId("");
+    setJobDescription("");
+    clearResults();
+  };
+
+  // ----------------------------------------
   // Match resume against job description
+  // ----------------------------------------
 
   const handleJobMatch = async () => {
-    if (requestInProgress.current) return;
+    if (requestInProgress.current) {
+      return;
+    }
 
     clearResults();
 
@@ -143,46 +366,63 @@ export default function JobMatchPage() {
       return;
     }
 
+    // Validate resume selection
+
     if (!selectedResumeId) {
       setError("Please select a resume.");
       return;
     }
 
     const selectedResume = resumes.find(
-      (resume) => resume.id === Number(selectedResumeId)
+      (resume) =>
+        resume.id === Number(selectedResumeId)
     );
 
-    if (!selectedResume?.extracted_text?.trim()) {
+    if (!selectedResume) {
+      setError(
+        "The selected resume is unavailable."
+      );
+      return;
+    }
+
+    if (!selectedResume.extracted_text?.trim()) {
       setError(
         "The selected resume does not contain readable text."
       );
       return;
     }
 
+    // Validate job description
+
     const description = jobDescription.trim();
 
-    if (description.length < 50) {
+    if (description.length < MIN_DESCRIPTION_LENGTH) {
       setError(
         "Job description must contain at least 50 characters."
       );
       return;
     }
 
-    if (description.length > 15000) {
+    if (description.length > MAX_DESCRIPTION_LENGTH) {
       setError(
         "Job description must not exceed 15,000 characters."
       );
       return;
     }
 
+    // Prevent simultaneous requests
+
     requestInProgress.current = true;
 
     setMatching(true);
-    setStatus("Comparing your resume with the job description...");
+
+    setStatus(
+      "Comparing your resume with the job description..."
+    );
 
     try {
       const response = await fetch(
-        `${API_URL}/job-match/${selectedResumeId}`,
+        `${API_URL}/job-match/${selectedResume.id}`,
         {
           method: "POST",
           headers: {
@@ -195,86 +435,71 @@ export default function JobMatchPage() {
         }
       );
 
+      // Handle expired authentication
+
       if (response.status === 401) {
         handleLogout();
         return;
       }
 
-      const data = await response.json();
+      // Handle API errors
 
       if (!response.ok) {
         throw new Error(
-          typeof data?.detail === "string"
-            ? data.detail
-            : "Unable to complete job matching."
+          await getErrorMessage(
+            response,
+            "Unable to complete job matching. Please try again."
+          )
         );
       }
 
-      const matchResult = data?.result;
+      const data: unknown = await response.json();
+
+      // Validate the server response
 
       if (
-        !matchResult ||
-        !Number.isFinite(matchResult.match_score) ||
-        matchResult.match_score < 0 ||
-        matchResult.match_score > 100 ||
-        !matchResult.breakdown ||
-        !Array.isArray(matchResult.matching_skills) ||
-        !Array.isArray(matchResult.missing_skills) ||
-        !Array.isArray(matchResult.additional_skills) ||
-        !Array.isArray(matchResult.suggestions)
+        !isRecord(data) ||
+        !isValidMatchResult(data.result)
       ) {
         throw new Error(
           "The server returned an invalid job match result."
         );
       }
 
-      setResult(matchResult);
+      setResult(data.result);
 
       setStatus(
-        data.cached
+        data.cached === true
           ? "Saved job match retrieved successfully."
           : "Job matching completed successfully."
       );
-
     } catch (err) {
       setStatus("");
 
       setError(
-        err instanceof Error
-          ? err.message
-          : "Something went wrong. Please try again."
+        err instanceof TypeError
+          ? "Unable to connect to the server. Please try again."
+          : err instanceof Error
+            ? err.message
+            : "Something went wrong. Please try again."
       );
-
     } finally {
       requestInProgress.current = false;
       setMatching(false);
     }
   };
 
-  // Score text colour
-
-  const getScoreColor = (score: number) => {
-    if (score >= 75) return "text-green-700";
-    if (score >= 60) return "text-amber-700";
-    return "text-red-700";
-  };
-
-  // Progress bar colour
-
-  const getProgressColor = (score: number) => {
-    if (score >= 75) return "bg-green-600";
-    if (score >= 60) return "bg-amber-500";
-    return "bg-red-500";
-  };
+  // ----------------------------------------
+  // Page layout
+  // ----------------------------------------
 
   return (
     <main className="min-h-screen bg-zinc-100 px-5 py-8 text-zinc-900">
-
       <div className="mx-auto max-w-6xl">
 
         {/* Header */}
 
-        <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
+        <header className="mb-8 flex flex-wrap items-center justify-between gap-5">
 
           <div>
             <h1 className="text-3xl font-bold">
@@ -282,222 +507,310 @@ export default function JobMatchPage() {
             </h1>
 
             <p className="mt-2 text-sm text-zinc-600">
-              Compare your resume with a job description and
-              identify opportunities for improvement.
+              Compare your resume with a job description
+              and identify opportunities for improvement.
             </p>
           </div>
 
-          <div className="flex flex-wrap gap-3">
+          {/* Navigation buttons */}
+
+          <nav
+            aria-label="Job match navigation"
+            className="flex flex-wrap gap-3"
+          >
+
+            {/* Dashboard */}
 
             <button
+              type="button"
               onClick={() => router.push("/dashboard")}
               disabled={matching}
-              className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+              className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Dashboard
             </button>
 
+            {/* My Resumes */}
+
             <button
+              type="button"
               onClick={() => router.push("/resumes")}
               disabled={matching}
-              className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-50 disabled:opacity-50"
+              className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
             >
               My Resumes
             </button>
 
+            {/* Job Match History */}
+
             <button
+              type="button"
+              onClick={() =>
+                router.push("/job-match-history")
+              }
+              disabled={matching}
+              className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Job Match History
+            </button>
+
+            {/* Logout */}
+
+            <button
+              type="button"
               onClick={handleLogout}
               disabled={matching}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               Logout
             </button>
 
-          </div>
-        </div>
+          </nav>
+
+        </header>
 
         {/* Loading state */}
 
         {loading && (
-          <div className="rounded-xl bg-white p-8 text-center shadow-sm">
+          <div
+            role="status"
+            className="rounded-xl bg-white p-8 text-center shadow-sm"
+          >
             Loading your resumes...
           </div>
         )}
 
         {/* Resume loading error */}
 
-        {loadError && (
+        {!loading && loadError && (
           <div
             role="alert"
             className="rounded-xl border border-red-200 bg-red-50 p-5 text-red-700"
           >
-            {loadError}
+            <p>{loadError}</p>
+
+            <button
+              type="button"
+              onClick={() =>
+                setRefreshKey((previous) => previous + 1)
+              }
+              className="mt-4 rounded-lg border border-red-300 px-4 py-2 text-sm font-medium hover:bg-red-100"
+            >
+              Try Again
+            </button>
           </div>
         )}
 
         {/* Empty state */}
 
-        {!loading && !loadError && resumes.length === 0 && (
-          <div className="rounded-xl bg-white p-10 text-center shadow-sm">
+        {!loading &&
+          !loadError &&
+          resumes.length === 0 && (
+            <div className="rounded-xl bg-white p-10 text-center shadow-sm">
 
-            <h2 className="text-xl font-semibold">
-              No resumes available
-            </h2>
+              <h2 className="text-xl font-semibold">
+                No resumes available
+              </h2>
 
-            <p className="mt-2 text-zinc-600">
-              Upload a resume before comparing it with a job.
-            </p>
+              <p className="mt-2 text-zinc-600">
+                Upload a resume before comparing it with
+                a job description.
+              </p>
 
-            <button
-              onClick={() => router.push("/dashboard")}
-              className="mt-5 rounded-lg bg-black px-5 py-3 text-white hover:bg-zinc-800"
-            >
-              Upload Resume
-            </button>
+              <button
+                type="button"
+                onClick={() => router.push("/dashboard")}
+                className="mt-5 rounded-lg bg-black px-5 py-3 text-white hover:bg-zinc-800"
+              >
+                Upload Resume
+              </button>
 
-          </div>
-        )}
+            </div>
+          )}
 
         {/* Job matching form */}
 
-        {!loading && !loadError && resumes.length > 0 && (
-          <section className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
+        {!loading &&
+          !loadError &&
+          resumes.length > 0 && (
+            <section className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
 
-            {/* Resume selection */}
+              {/* Resume selection */}
 
-            <div>
-              <label
-                htmlFor="resume"
-                className="mb-3 block text-lg font-semibold"
-              >
-                Select Resume
-              </label>
+              <div>
+                <label
+                  htmlFor="resume"
+                  className="mb-3 block text-lg font-semibold"
+                >
+                  Select Resume
+                </label>
 
-              <select
-                id="resume"
-                value={selectedResumeId}
-                disabled={matching}
-                onChange={(event) => {
-                  setSelectedResumeId(event.target.value);
-                  clearResults();
-                }}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-zinc-900 outline-none focus:border-zinc-900 disabled:opacity-50"
-              >
-                <option value="">
-                  Choose a resume
-                </option>
+                <select
+                  id="resume"
+                  value={selectedResumeId}
+                  disabled={matching}
+                  onChange={(event) => {
+                    setSelectedResumeId(
+                      event.target.value
+                    );
 
-                {resumes.map((resume) => (
-                  <option
-                    key={resume.id}
-                    value={resume.id}
-                    disabled={!resume.extracted_text?.trim()}
-                  >
-                    {resume.filename} — Resume #{resume.id}
+                    clearResults();
+                  }}
+                  className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-zinc-900 outline-none focus:border-zinc-900 disabled:opacity-50"
+                >
+                  <option value="">
+                    Choose a resume
                   </option>
-                ))}
-              </select>
-            </div>
 
-            {/* Job description input */}
+                  {resumes.map((resume) => (
+                    <option
+                      key={resume.id}
+                      value={resume.id}
+                      disabled={
+                        !resume.extracted_text?.trim()
+                      }
+                    >
+                      {resume.filename} — Resume #{resume.id}
+                      {!resume.extracted_text?.trim()
+                        ? " (Text unavailable)"
+                        : ""}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-            <div className="mt-6">
+              {/* Job description input */}
 
-              <label
-                htmlFor="jobDescription"
-                className="mb-3 block text-lg font-semibold"
-              >
-                Job Description
-              </label>
+              <div className="mt-6">
+                <label
+                  htmlFor="jobDescription"
+                  className="mb-3 block text-lg font-semibold"
+                >
+                  Job Description
+                </label>
 
-              <textarea
-                id="jobDescription"
-                rows={10}
-                maxLength={15000}
-                value={jobDescription}
-                disabled={matching}
-                onChange={(event) => {
-                  setJobDescription(event.target.value);
-                  clearResults();
-                }}
-                placeholder="Paste the job description, required skills, responsibilities and qualifications here..."
-                className="w-full resize-y rounded-lg border border-zinc-300 bg-white p-4 text-zinc-900 outline-none placeholder:text-zinc-500 focus:border-zinc-900 disabled:opacity-50"
-              />
+                <textarea
+                  id="jobDescription"
+                  rows={10}
+                  maxLength={MAX_DESCRIPTION_LENGTH}
+                  value={jobDescription}
+                  disabled={matching}
+                  aria-describedby="descriptionHelp"
+                  onChange={(event) => {
+                    setJobDescription(
+                      event.target.value
+                    );
 
-              <div className="mt-2 flex flex-wrap justify-between gap-2 text-sm text-zinc-500">
+                    clearResults();
+                  }}
+                  placeholder="Paste the job description, required skills, responsibilities and qualifications here..."
+                  className="w-full resize-y rounded-lg border border-zinc-300 bg-white p-4 text-zinc-900 outline-none placeholder:text-zinc-500 focus:border-zinc-900 disabled:opacity-50"
+                />
 
-                <span>
-                  Minimum 50 characters
-                </span>
+                {/* Character counter */}
 
-                <span>
-                  {jobDescription.length.toLocaleString()} / 15,000
-                </span>
+                <div
+                  id="descriptionHelp"
+                  className="mt-2 flex flex-wrap justify-between gap-2 text-sm text-zinc-500"
+                >
+                  <span>
+                    Minimum 50 characters
+                  </span>
+
+                  <span
+                    className={
+                      jobDescription.length >=
+                      MAX_DESCRIPTION_LENGTH
+                        ? "font-medium text-amber-700"
+                        : ""
+                    }
+                  >
+                    {jobDescription.length.toLocaleString(
+                      "en-US"
+                    )}{" "}
+                    / 15,000
+                  </span>
+                </div>
+
+                {/* Minimum length feedback */}
+
+                {jobDescription.length > 0 &&
+                  jobDescription.trim().length <
+                    MIN_DESCRIPTION_LENGTH && (
+                    <p className="mt-2 text-sm text-amber-700">
+                      Enter at least{" "}
+                      {MIN_DESCRIPTION_LENGTH -
+                        jobDescription.trim().length}{" "}
+                      more characters.
+                    </p>
+                  )}
+              </div>
+
+              {/* Action buttons */}
+
+              <div className="mt-6 flex flex-wrap gap-3">
+
+                {/* Analyze job match */}
+
+                <button
+                  type="button"
+                  onClick={handleJobMatch}
+                  disabled={
+                    matching ||
+                    !selectedResumeId ||
+                    jobDescription.trim().length <
+                      MIN_DESCRIPTION_LENGTH ||
+                    jobDescription.trim().length >
+                      MAX_DESCRIPTION_LENGTH
+                  }
+                  className="rounded-lg bg-zinc-900 px-6 py-3 font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-400"
+                >
+                  {matching
+                    ? "Analyzing Match..."
+                    : "Analyze Job Match"}
+                </button>
+
+                {/* Clear form */}
+
+                <button
+                  type="button"
+                  onClick={handleClear}
+                  disabled={matching}
+                  className="rounded-lg border border-zinc-300 px-6 py-3 font-medium text-zinc-900 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Clear
+                </button>
 
               </div>
 
-            </div>
+              {/* Status notification */}
 
-            {/* Action buttons */}
+              {status && (
+                <div
+                  role="status"
+                  className={`mt-5 rounded-lg p-4 text-sm ${
+                    matching
+                      ? "bg-blue-50 text-blue-700"
+                      : "bg-green-50 text-green-700"
+                  }`}
+                >
+                  {status}
+                </div>
+              )}
 
-            <div className="mt-6 flex flex-wrap gap-3">
+              {/* Error notification */}
 
-              <button
-                onClick={handleJobMatch}
-                disabled={
-                  matching ||
-                  !selectedResumeId ||
-                  jobDescription.trim().length < 50
-                }
-                className="rounded-lg bg-zinc-900 px-6 py-3 font-medium text-white hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-400"
-              >
-                {matching
-                  ? "Analyzing Match..."
-                  : "Analyze Job Match"}
-              </button>
+              {error && (
+                <div
+                  role="alert"
+                  className="mt-5 rounded-lg bg-red-50 p-4 text-sm text-red-700"
+                >
+                  {error}
+                </div>
+              )}
 
-              <button
-                onClick={() => {
-                  setSelectedResumeId("");
-                  setJobDescription("");
-                  clearResults();
-                }}
-                disabled={matching}
-                className="rounded-lg border border-zinc-300 px-6 py-3 font-medium text-zinc-900 hover:bg-zinc-100 disabled:opacity-50"
-              >
-                Clear
-              </button>
-
-            </div>
-
-            {/* Status notification */}
-
-            {status && (
-              <div
-                role="status"
-                className={`mt-5 rounded-lg p-4 text-sm ${
-                  matching
-                    ? "bg-blue-50 text-blue-700"
-                    : "bg-green-50 text-green-700"
-                }`}
-              >
-                {status}
-              </div>
-            )}
-
-            {/* Error notification */}
-
-            {error && (
-              <div
-                role="alert"
-                className="mt-5 rounded-lg bg-red-50 p-4 text-sm text-red-700"
-              >
-                {error}
-              </div>
-            )}
-
-          </section>
-        )}
+            </section>
+          )}
 
         {/* Job matching results */}
 
@@ -532,8 +845,16 @@ export default function JobMatchPage() {
 
               </div>
 
-              <div className="mt-5 h-3 overflow-hidden rounded-full bg-zinc-200">
+              {/* Progress bar */}
 
+              <div
+                role="progressbar"
+                aria-label="Job match score"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={result.match_score}
+                className="mt-5 h-3 overflow-hidden rounded-full bg-zinc-200"
+              >
                 <div
                   className={`h-full rounded-full transition-all duration-500 ${
                     getProgressColor(result.match_score)
@@ -542,12 +863,15 @@ export default function JobMatchPage() {
                     width: `${result.match_score}%`,
                   }}
                 />
-
               </div>
 
               <p className="mt-4 text-sm text-zinc-600">
-                This score measures recognized skill coverage
-                against the job description.
+                This score measures recognized skill
+                coverage against the job description.
+              </p>
+
+              <p className="mt-2 text-xs text-zinc-500">
+                Scoring version {result.scoring_version}
               </p>
 
             </section>
@@ -555,6 +879,8 @@ export default function JobMatchPage() {
             {/* Match statistics */}
 
             <div className="grid gap-5 sm:grid-cols-3">
+
+              {/* Recognized job skills */}
 
               <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
 
@@ -568,6 +894,8 @@ export default function JobMatchPage() {
 
               </div>
 
+              {/* Matching skills count */}
+
               <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
 
                 <p className="text-sm text-zinc-600">
@@ -579,6 +907,8 @@ export default function JobMatchPage() {
                 </p>
 
               </div>
+
+              {/* Missing skills count */}
 
               <div className="rounded-xl border border-zinc-200 bg-white p-6 shadow-sm">
 
@@ -608,7 +938,11 @@ export default function JobMatchPage() {
             <SkillSection
               title="Skills Not Found in Your Resume"
               skills={result.missing_skills}
-              emptyMessage="All recognized job skills were found in your resume."
+              emptyMessage={
+                result.breakdown.total_job_skills > 0
+                  ? "All recognized job skills were found in your resume."
+                  : "No job skills were recognized."
+              }
               color="red"
             />
 
@@ -629,8 +963,9 @@ export default function JobMatchPage() {
                 Experience Alignment
               </h2>
 
-              <p className="mt-4 whitespace-pre-wrap leading-7 text-zinc-700">
-                {result.experience_alignment}
+              <p className="mt-4 whitespace-pre-wrap break-words leading-7 text-zinc-700">
+                {result.experience_alignment ||
+                  "Experience alignment is unavailable."}
               </p>
 
             </section>
@@ -643,22 +978,50 @@ export default function JobMatchPage() {
                 AI Recommendations
               </h2>
 
-              <ol className="mt-4 list-decimal space-y-4 pl-5 text-zinc-700">
-
-                {result.suggestions.map(
-                  (suggestion, index) => (
-                    <li
-                      key={index}
-                      className="leading-7"
-                    >
-                      {suggestion}
-                    </li>
-                  )
-                )}
-
-              </ol>
+              {result.suggestions.length > 0 ? (
+                <ol className="mt-4 list-decimal space-y-4 pl-5 text-zinc-700">
+                  {result.suggestions.map(
+                    (suggestion, index) => (
+                      <li
+                        key={index}
+                        className="break-words leading-7"
+                      >
+                        {suggestion}
+                      </li>
+                    )
+                  )}
+                </ol>
+              ) : (
+                <p className="mt-4 text-sm text-zinc-600">
+                  No recommendations available.
+                </p>
+              )}
 
             </section>
+
+            {/* Result navigation */}
+
+            <div className="flex flex-wrap justify-end gap-3">
+
+              <button
+                type="button"
+                onClick={handleClear}
+                className="rounded-lg border border-zinc-300 bg-white px-5 py-3 text-sm font-medium hover:bg-zinc-50"
+              >
+                Start New Match
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  router.push("/job-match-history")
+                }
+                className="rounded-lg bg-zinc-900 px-5 py-3 text-sm font-medium text-white hover:bg-zinc-700"
+              >
+                View Job Match History
+              </button>
+
+            </div>
 
           </div>
         )}
@@ -667,7 +1030,6 @@ export default function JobMatchPage() {
     </main>
   );
 }
-
 
 // ----------------------------------------
 // Reusable skill display component
@@ -699,10 +1061,9 @@ function SkillSection({
 
       {skills.length > 0 ? (
         <div className="mt-4 flex flex-wrap gap-3">
-
-          {skills.map((skill) => (
+          {skills.map((skill, index) => (
             <span
-              key={skill}
+              key={`${skill}-${index}`}
               className={`rounded-full px-4 py-2 text-sm font-medium ${
                 colorStyles[color]
               }`}
@@ -710,7 +1071,6 @@ function SkillSection({
               {skill}
             </span>
           ))}
-
         </div>
       ) : (
         <p className="mt-4 text-sm text-zinc-600">
