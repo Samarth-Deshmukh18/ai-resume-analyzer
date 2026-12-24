@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useRef, useState } from "react";
@@ -8,10 +9,6 @@ const API_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") ||
   "http://127.0.0.1:8000/api/v1";
 
-// ----------------------------------------
-// TypeScript interfaces
-// ----------------------------------------
-
 interface UserProfile {
   id: number;
   full_name: string | null;
@@ -21,10 +18,6 @@ interface UserProfile {
   total_analyses: number;
   total_job_matches: number;
 }
-
-// ----------------------------------------
-// API error handling
-// ----------------------------------------
 
 async function getErrorMessage(
   response: Response,
@@ -47,10 +40,6 @@ async function getErrorMessage(
   }
 }
 
-// ----------------------------------------
-// Generate user initials
-// ----------------------------------------
-
 function getInitials(
   fullName: string | null,
   email: string
@@ -71,10 +60,6 @@ function getInitials(
   ).toUpperCase();
 }
 
-// ----------------------------------------
-// Format account creation date
-// ----------------------------------------
-
 function formatDate(date: string | null): string {
   if (!date) {
     return "Not available";
@@ -93,10 +78,6 @@ function formatDate(date: string | null): string {
   });
 }
 
-// ----------------------------------------
-// Profile page
-// ----------------------------------------
-
 export default function ProfilePage() {
   const router = useRouter();
 
@@ -107,9 +88,7 @@ export default function ProfilePage() {
     useState<UserProfile | null>(null);
 
   const [loading, setLoading] = useState(true);
-
   const [loadError, setLoadError] = useState("");
-
   const [refreshKey, setRefreshKey] = useState(0);
 
   // Profile states
@@ -145,12 +124,7 @@ export default function ProfilePage() {
   const [passwordError, setPasswordError] =
     useState("");
 
-  const [passwordSuccess, setPasswordSuccess] =
-    useState("");
-
-  // ----------------------------------------
   // Retrieve authenticated user profile
-  // ----------------------------------------
 
   useEffect(() => {
     const controller = new AbortController();
@@ -247,18 +221,14 @@ export default function ProfilePage() {
     };
   }, [router, refreshKey]);
 
-  // ----------------------------------------
   // Logout
-  // ----------------------------------------
 
   const handleLogout = () => {
     localStorage.removeItem("token");
     router.replace("/login");
   };
 
-  // ----------------------------------------
   // Update profile information
-  // ----------------------------------------
 
   const handleProfileUpdate = async (
     event: FormEvent<HTMLFormElement>
@@ -275,8 +245,6 @@ export default function ProfilePage() {
     const cleanedName = fullName
       .trim()
       .replace(/\s+/g, " ");
-
-    // Validate full name
 
     if (!cleanedName) {
       setProfileError(
@@ -377,9 +345,7 @@ export default function ProfilePage() {
     }
   };
 
-  // ----------------------------------------
   // Reset profile changes
-  // ----------------------------------------
 
   const handleResetProfile = () => {
     setFullName(profile?.full_name || "");
@@ -387,9 +353,7 @@ export default function ProfilePage() {
     setProfileSuccess("");
   };
 
-  // ----------------------------------------
   // Reset password form
-  // ----------------------------------------
 
   const clearPasswordFields = () => {
     setCurrentPassword("");
@@ -398,9 +362,7 @@ export default function ProfilePage() {
     setShowPasswords(false);
   };
 
-  // ----------------------------------------
   // Change account password
-  // ----------------------------------------
 
   const handlePasswordChange = async (
     event: FormEvent<HTMLFormElement>
@@ -412,9 +374,6 @@ export default function ProfilePage() {
     }
 
     setPasswordError("");
-    setPasswordSuccess("");
-
-    // Validate current password
 
     if (!currentPassword) {
       setPasswordError(
@@ -432,8 +391,6 @@ export default function ProfilePage() {
       );
       return;
     }
-
-    // Validate new password
 
     if (!newPassword.trim()) {
       setPasswordError(
@@ -459,16 +416,12 @@ export default function ProfilePage() {
       return;
     }
 
-    // Prevent password reuse
-
     if (currentPassword === newPassword) {
       setPasswordError(
         "New password must be different from your current password."
       );
       return;
     }
-
-    // Confirm new password
 
     if (newPassword !== confirmPassword) {
       setPasswordError(
@@ -523,11 +476,11 @@ export default function ProfilePage() {
         );
       }
 
-      clearPasswordFields();
+      // Password changed successfully.
+      // All previously issued tokens are now invalid.
 
-      setPasswordSuccess(
-        "Password changed successfully."
-      );
+      clearPasswordFields();
+      handleLogout();
     } catch (err) {
       setPasswordError(
         err instanceof TypeError
@@ -542,9 +495,7 @@ export default function ProfilePage() {
     }
   };
 
-  // ----------------------------------------
   // Loading screen
-  // ----------------------------------------
 
   if (loading) {
     return (
@@ -559,9 +510,7 @@ export default function ProfilePage() {
     );
   }
 
-  // ----------------------------------------
   // Profile error screen
-  // ----------------------------------------
 
   if (loadError || !profile) {
     return (
@@ -608,9 +557,7 @@ export default function ProfilePage() {
     );
   }
 
-  // ----------------------------------------
   // Account statistics
-  // ----------------------------------------
 
   const statistics = [
     {
@@ -639,9 +586,7 @@ export default function ProfilePage() {
     fullName.trim().replace(/\s+/g, " ") !==
     (profile.full_name || "");
 
-  // ----------------------------------------
   // Page layout
-  // ----------------------------------------
 
   return (
     <main className="min-h-screen bg-zinc-100 px-5 py-8 text-zinc-900">
@@ -929,6 +874,12 @@ export default function ProfilePage() {
             account password.
           </p>
 
+          <p className="mt-2 text-xs text-zinc-500">
+            Changing your password will sign you out of
+            all active sessions. You will need to log in
+            again using your new password.
+          </p>
+
           <form
             onSubmit={handlePasswordChange}
             className="mt-6 space-y-5"
@@ -956,7 +907,6 @@ export default function ProfilePage() {
                 onChange={(event) => {
                   setCurrentPassword(event.target.value);
                   setPasswordError("");
-                  setPasswordSuccess("");
                 }}
                 className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
               />
@@ -985,7 +935,6 @@ export default function ProfilePage() {
                 onChange={(event) => {
                   setNewPassword(event.target.value);
                   setPasswordError("");
-                  setPasswordSuccess("");
                 }}
                 className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
               />
@@ -1020,7 +969,6 @@ export default function ProfilePage() {
                 onChange={(event) => {
                   setConfirmPassword(event.target.value);
                   setPasswordError("");
-                  setPasswordSuccess("");
                 }}
                 className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
               />
@@ -1061,17 +1009,6 @@ export default function ProfilePage() {
               </div>
             )}
 
-            {/* Password success */}
-
-            {passwordSuccess && (
-              <div
-                role="status"
-                className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700"
-              >
-                {passwordSuccess}
-              </div>
-            )}
-
             {/* Password action buttons */}
 
             <div className="flex flex-wrap gap-3">
@@ -1097,7 +1034,6 @@ export default function ProfilePage() {
                 onClick={() => {
                   clearPasswordFields();
                   setPasswordError("");
-                  setPasswordSuccess("");
                 }}
                 className="rounded-lg border border-zinc-300 px-5 py-3 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50"
               >

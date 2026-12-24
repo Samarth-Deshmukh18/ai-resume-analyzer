@@ -1,60 +1,49 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-
+from app.core.rate_limiter import limiter
 from app.core.security import (
     hash_password,
     verify_password,
     create_access_token,
 )
-
 from app.models.user import User
-
-from app.schemas.auth import (
-    UserCreate,
-    UserLogin,
-    TokenResponse,
-)
+from app.schemas.auth import UserCreate, UserLogin, TokenResponse
 
 
-router = APIRouter(
-    tags=["Authentication"],
-)
+router = APIRouter(tags=["Authentication"])
 
-
-# ----------------------------------------
-# Register a new user
-# ----------------------------------------
 
 @router.post("/register", response_model=TokenResponse)
+@limiter.limit("3/minute")
 async def register(
+    request: Request,
     user_data: UserCreate,
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(User).where(
-            User.email == user_data.email
-        )
+        select(User).where(User.email == user_data.email)
     )
 
-    existing_user = result.scalar_one_or_none()
-
-    if existing_user:
+    if result.scalar_one_or_none():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email already registered",
         )
 
+    hashed_password = await run_in_threadpool(
+        hash_password, user_data.password
+    )
+
     user = User(
         full_name=user_data.full_name,
         email=user_data.email,
-        hashed_password=hash_password(
-            user_data.password
-        ),
+        hashed_password=hashed_password,
     )
 
     db.add(user)
@@ -66,9 +55,7 @@ async def register(
         await db.rollback()
 
         result = await db.execute(
-            select(User.id).where(
-                User.email == user_data.email
-            )
+            select(User.id).where(User.email == user_data.email)
         )
 
         if result.scalar_one_or_none() is not None:
@@ -84,51 +71,49 @@ async def register(
 
     await db.refresh(user)
 
-    access_token = create_access_token(user.id)
-
     return TokenResponse(
-        access_token=access_token,
+        access_token=create_access_token(
+            user.id, user.hashed_password
+        ),
         token_type="bearer",
     )
 
 
-# ----------------------------------------
-# Login
-# ----------------------------------------
-
 @router.post("/login", response_model=TokenResponse)
+@limiter.limit("5/minute")
 async def login(
+    request: Request,
     user_data: UserLogin,
     db: AsyncSession = Depends(get_db),
 ):
     result = await db.execute(
-        select(User).where(
-            User.email == user_data.email
-        )
+        select(User).where(User.email == user_data.email)
     )
 
     user = result.scalar_one_or_none()
 
-    if not user or not verify_password(
-        user_data.password,
-        user.hashed_password,
-    ):
+    password_valid = False
+
+    if user:
+        password_valid = await run_in_threadpool(
+            verify_password,
+            user_data.password,
+            user.hashed_password,
+        )
+
+    if not user or not password_valid:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
-    access_token = create_access_token(user.id)
-
     return TokenResponse(
-        access_token=access_token,
+        access_token=create_access_token(
+            user.id, user.hashed_password
+        ),
         token_type="bearer",
     )
 
-
-# ----------------------------------------
-# Retrieve authenticated user information
-# ----------------------------------------
 
 @router.get("/me")
 async def get_me(

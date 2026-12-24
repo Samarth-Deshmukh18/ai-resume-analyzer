@@ -1,9 +1,18 @@
 import logging
 from hashlib import sha256
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile, BadZipFile
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Request,
+    UploadFile,
+)
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.rate_limiter import limiter
 from app.models.resume import Resume
 from app.models.analysis import Analysis
 from app.models.job_match import JobMatch
@@ -27,7 +37,88 @@ router = APIRouter(
 logger = logging.getLogger(__name__)
 
 MAX_FILE_SIZE = 5 * 1024 * 1024
+MAX_UNCOMPRESSED_SIZE = 30 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 1000
+MAX_EXTRACTED_TEXT = 100_000
+
 ALLOWED_EXTENSIONS = {".pdf", ".docx"}
+
+
+# ----------------------------------------
+# Validate actual file contents
+# ----------------------------------------
+
+def validate_file_content(
+    file_data: bytes,
+    extension: str,
+):
+    if extension == ".pdf":
+        if not file_data.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid PDF file",
+            )
+
+    elif extension == ".docx":
+        try:
+            with ZipFile(BytesIO(file_data)) as archive:
+                entries = archive.infolist()
+
+                if len(entries) > MAX_ARCHIVE_ENTRIES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="DOCX archive contains too many entries",
+                    )
+
+                total_size = sum(
+                    entry.file_size for entry in entries
+                )
+
+                if total_size > MAX_UNCOMPRESSED_SIZE:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="DOCX archive exceeds the allowed expanded size",
+                    )
+
+                names = set(archive.namelist())
+
+                if (
+                    "[Content_Types].xml" not in names
+                    or "word/document.xml" not in names
+                ):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Invalid DOCX document",
+                    )
+
+                for entry in entries:
+                    normalized_name = entry.filename.replace(
+                        "\\", "/"
+                    )
+
+                    if (
+                        normalized_name.startswith("/")
+                        or ".." in normalized_name.split("/")
+                        or entry.flag_bits & 1
+                    ):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Unsafe DOCX archive",
+                        )
+
+                    if normalized_name.lower().endswith(
+                        "vbaproject.bin"
+                    ):
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Macro-enabled documents are not allowed",
+                        )
+
+        except (BadZipFile, OSError) as exc:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid DOCX file",
+            ) from exc
 
 
 # ----------------------------------------
@@ -63,7 +154,7 @@ async def remove_storage_file(storage_path: str):
         )
 
     except Exception:
-        logger.exception(
+        logger.warning(
             "Failed to clean up resume storage"
         )
 
@@ -73,7 +164,9 @@ async def remove_storage_file(storage_path: str):
 # ----------------------------------------
 
 @router.post("/upload")
+@limiter.limit("10/minute")
 async def upload_resume(
+    request: Request,
     file: UploadFile = File(...),
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -86,45 +179,53 @@ async def upload_resume(
 
     extension = Path(filename).suffix.lower()
 
-    # Validate file extension
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF and DOCX files are allowed",
-        )
-
-    # Validate filename length
-    if len(filename) > 255:
-        raise HTTPException(
-            status_code=400,
-            detail="Filename is too long",
-        )
-
-    # Read file with a size limit
     try:
+        if extension not in ALLOWED_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail="Only PDF and DOCX files are allowed",
+            )
+
+        if len(filename) > 255:
+            raise HTTPException(
+                status_code=400,
+                detail="Filename is too long",
+            )
+
+        if any(ord(char) < 32 for char in filename):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid filename",
+            )
+
         file_data = await file.read(MAX_FILE_SIZE + 1)
 
     finally:
         await file.close()
 
-    # Reject empty files
     if not file_data:
         raise HTTPException(
             status_code=400,
             detail="The uploaded file is empty",
         )
 
-    # Validate file size
     if len(file_data) > MAX_FILE_SIZE:
         raise HTTPException(
             status_code=413,
             detail="File size must not exceed 5 MB",
         )
 
-    # Generate a unique file fingerprint
+    # Validate actual file contents
+    await run_in_threadpool(
+        validate_file_content,
+        file_data,
+        extension,
+    )
+
+    # Generate file fingerprint
     file_hash = sha256(file_data).hexdigest()
 
-    # Check for an identical resume belonging to this user
+    # Check for duplicate resume belonging to user
     duplicate_query = select(Resume).where(
         Resume.user_id == user_id,
         Resume.file_hash == file_hash,
@@ -138,6 +239,9 @@ async def upload_resume(
             existing_resume,
             duplicate=True,
         )
+
+    # Release database connection before parsing
+    await db.rollback()
 
     # Extract resume text
     try:
@@ -159,7 +263,6 @@ async def upload_resume(
             detail="Unable to read the resume file",
         ) from exc
 
-    # Validate extracted text
     if not extracted_text or not extracted_text.strip():
         raise HTTPException(
             status_code=422,
@@ -168,7 +271,13 @@ async def upload_resume(
 
     extracted_text = extracted_text.strip()
 
-    # Generate a unique private storage path
+    if len(extracted_text) > MAX_EXTRACTED_TEXT:
+        raise HTTPException(
+            status_code=422,
+            detail="Resume contains too much text",
+        )
+
+    # Generate unique private storage path
     storage_path = f"{user_id}/{uuid4().hex}{extension}"
 
     content_type = (
@@ -217,7 +326,6 @@ async def upload_resume(
 
         await remove_storage_file(storage_path)
 
-        # Handle simultaneous duplicate uploads
         result = await db.execute(duplicate_query)
         existing_resume = result.scalars().first()
 
@@ -235,8 +343,9 @@ async def upload_resume(
     except Exception as exc:
         await db.rollback()
 
-        logger.exception(
-            "Failed to commit resume information"
+        logger.warning(
+            "Failed to commit resume information; "
+            "storage reconciliation may be required"
         )
 
         raise HTTPException(
@@ -289,7 +398,6 @@ async def delete_resume(
 ):
     user_id = current_user.id
 
-    # Verify resume ownership and lock the record
     result = await db.execute(
         select(Resume)
         .where(
@@ -321,27 +429,22 @@ async def delete_resume(
         )
 
     try:
-        # Delete associated job match records
         await db.execute(
             delete(JobMatch).where(
                 JobMatch.resume_id == resume_id
             )
         )
 
-        # Delete associated analysis records
         await db.execute(
             delete(Analysis).where(
                 Analysis.resume_id == resume_id
             )
         )
 
-        # Delete the resume database record
         await db.delete(resume)
 
-        # Validate database operations
         await db.flush()
 
-        # Delete the original file from Supabase Storage
         try:
             await run_in_threadpool(
                 supabase.storage.from_("resumes").remove,
@@ -349,7 +452,7 @@ async def delete_resume(
             )
 
         except Exception as exc:
-            logger.exception(
+            logger.warning(
                 "Failed to delete resume from storage"
             )
 
@@ -358,7 +461,6 @@ async def delete_resume(
                 detail="Failed to delete resume from storage",
             ) from exc
 
-        # Commit database changes
         await db.commit()
 
     except HTTPException:
@@ -368,7 +470,7 @@ async def delete_resume(
     except Exception as exc:
         await db.rollback()
 
-        logger.exception(
+        logger.warning(
             "Failed to delete resume"
         )
 

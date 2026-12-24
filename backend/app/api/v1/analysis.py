@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.rate_limiter import limiter
 from app.models.resume import Resume
 from app.models.analysis import Analysis
 from app.services.resume_scoring import calculate_resume_score
@@ -20,11 +21,19 @@ router = APIRouter(
 )
 
 
+# ----------------------------------------
+# Format list for database storage
+# ----------------------------------------
+
 def format_list(items: list[str]) -> str:
     return "\n".join(
         f"- {item}" for item in items
     )
 
+
+# ----------------------------------------
+# Standard analysis response
+# ----------------------------------------
 
 def analysis_response(
     analysis: Analysis,
@@ -43,8 +52,15 @@ def analysis_response(
     }
 
 
+# ----------------------------------------
+# Create resume analysis
+# Rate limit: 5 requests per minute per IP
+# ----------------------------------------
+
 @router.post("/{resume_id}")
+@limiter.limit("5/minute")
 async def create_analysis(
+    request: Request,
     resume_id: int,
     current_user=Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -206,6 +222,10 @@ async def create_analysis(
     )
 
 
+# ----------------------------------------
+# Retrieve analysis for a resume
+# ----------------------------------------
+
 @router.get("/{resume_id}")
 async def get_analysis(
     resume_id: int,
@@ -249,6 +269,10 @@ async def get_analysis(
     }
 
 
+# ----------------------------------------
+# Retrieve analysis history
+# ----------------------------------------
+
 @router.get("/")
 async def get_analysis_history(
     current_user=Depends(get_current_user),
@@ -285,6 +309,12 @@ async def get_analysis_history(
         }
         for analysis, filename in analyses
     ]
+
+
+# ----------------------------------------
+# Delete analysis
+# ----------------------------------------
+
 @router.delete("/{analysis_id}")
 async def delete_analysis(
     analysis_id: int,

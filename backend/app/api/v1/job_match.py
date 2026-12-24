@@ -2,13 +2,14 @@ import asyncio
 import logging
 from hashlib import sha256
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.rate_limiter import limiter
 from app.models.resume import Resume
 from app.models.job_match import JobMatch
 from app.schemas.job_match import JobDescriptionRequest
@@ -104,10 +105,13 @@ def history_response(
 
 # ----------------------------------------
 # Create job match
+# Rate limit: 5 requests per minute per IP
 # ----------------------------------------
 
 @router.post("/{resume_id}")
+@limiter.limit("5/minute")
 async def create_job_match(
+    request: Request,
     resume_id: int,
     data: JobDescriptionRequest,
     current_user=Depends(get_current_user),
@@ -224,7 +228,7 @@ async def create_job_match(
         ) from exc
 
     except Exception as exc:
-        logger.exception(
+        logger.warning(
             "Failed to generate job matching feedback"
         )
 
@@ -342,7 +346,7 @@ async def create_job_match(
     except Exception as exc:
         await db.rollback()
 
-        logger.exception(
+        logger.warning(
             "Failed to save job match"
         )
 
@@ -466,7 +470,7 @@ async def delete_job_match(
     except Exception as exc:
         await db.rollback()
 
-        logger.exception(
+        logger.warning(
             "Failed to delete job match"
         )
 

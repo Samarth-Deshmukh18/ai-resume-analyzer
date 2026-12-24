@@ -1,13 +1,22 @@
+import logging
 from datetime import datetime
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import (
+    APIRouter,
+    Depends,
+    HTTPException,
+    Request,
+    status,
+)
 from pydantic import BaseModel, EmailStr, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
+from app.core.rate_limiter import limiter
 from app.core.security import hash_password, verify_password
 
 from app.models.user import User
@@ -15,11 +24,15 @@ from app.models.resume import Resume
 from app.models.analysis import Analysis
 from app.models.job_match import JobMatch
 
+from app.services.storage import supabase
+
 
 router = APIRouter(
     prefix="/users",
     tags=["Users"],
 )
+
+logger = logging.getLogger(__name__)
 
 
 # ----------------------------------------
@@ -60,13 +73,14 @@ class ProfileUpdate(BaseModel):
 
 
 # ----------------------------------------
-# Password change schema
+# Current password validation
 # ----------------------------------------
 
-class PasswordChange(BaseModel):
-    current_password: str = Field(min_length=1)
-
-    new_password: str = Field(min_length=8)
+class PasswordVerification(BaseModel):
+    current_password: str = Field(
+        min_length=1,
+        max_length=72,
+    )
 
     @field_validator("current_password")
     @classmethod
@@ -80,6 +94,17 @@ class PasswordChange(BaseModel):
             )
 
         return value
+
+
+# ----------------------------------------
+# Password change schema
+# ----------------------------------------
+
+class PasswordChange(PasswordVerification):
+    new_password: str = Field(
+        min_length=8,
+        max_length=72,
+    )
 
     @field_validator("new_password")
     @classmethod
@@ -101,6 +126,81 @@ class PasswordChange(BaseModel):
 
 
 # ----------------------------------------
+# Account deletion schema
+# ----------------------------------------
+
+class AccountDeletion(PasswordVerification):
+    confirmation: Literal["DELETE"]
+
+
+# ----------------------------------------
+# Verify password and lock account
+# ----------------------------------------
+
+async def verify_and_lock_user(
+    db: AsyncSession,
+    current_user: User,
+    password: str,
+) -> User:
+    user_id = current_user.id
+    original_hash = current_user.hashed_password
+
+    password_valid = await run_in_threadpool(
+        verify_password,
+        password,
+        original_hash,
+    )
+
+    if not password_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is incorrect",
+        )
+
+    result = await db.execute(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+    user = result.scalar_one_or_none()
+
+    if user is None or user.hashed_password != original_hash:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired. Please log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return user
+
+
+# ----------------------------------------
+# Validate private storage paths
+# ----------------------------------------
+
+def validate_storage_path(
+    storage_path: str,
+    user_id: int,
+) -> None:
+    if (
+        not storage_path
+        or not storage_path.startswith(f"{user_id}/")
+        or "\\" in storage_path
+        or "%" in storage_path
+        or any(
+            part in ("", ".", "..")
+            for part in storage_path.split("/")
+        )
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Invalid resume storage path",
+        )
+
+
+# ----------------------------------------
 # Retrieve profile and account statistics
 # ----------------------------------------
 
@@ -111,15 +211,11 @@ async def get_profile(
 ):
     user_id = current_user.id
 
-    # Count uploaded resumes
-
     resume_count = (
         select(func.count(Resume.id))
         .where(Resume.user_id == user_id)
         .scalar_subquery()
     )
-
-    # Count resume analyses
 
     analysis_count = (
         select(func.count(Analysis.id))
@@ -132,8 +228,6 @@ async def get_profile(
         .scalar_subquery()
     )
 
-    # Count job matches
-
     job_match_count = (
         select(func.count(JobMatch.id))
         .select_from(JobMatch)
@@ -144,8 +238,6 @@ async def get_profile(
         .where(Resume.user_id == user_id)
         .scalar_subquery()
     )
-
-    # Retrieve all statistics in one database query
 
     result = await db.execute(
         select(
@@ -169,31 +261,33 @@ async def get_profile(
 
 
 # ----------------------------------------
-# Update authenticated user's full name
+# Update profile information
 # ----------------------------------------
 
 @router.patch("/me")
+@limiter.limit("10/minute")
 async def update_profile(
+    request: Request,
     data: ProfileUpdate,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     current_user.full_name = data.full_name
 
-    db.add(current_user)
-
     try:
         await db.commit()
 
-    except Exception as exc:
+    except Exception:
         await db.rollback()
 
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Unable to update profile",
-        ) from exc
+        logger.warning(
+            "Failed to update user profile"
+        )
 
-    await db.refresh(current_user)
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to update profile",
+        ) from None
 
     return {
         "message": "Profile updated successfully",
@@ -203,70 +297,207 @@ async def update_profile(
 
 
 # ----------------------------------------
-# Change authenticated user's password
+# Change account password
 # ----------------------------------------
 
 @router.put("/change-password")
+@limiter.limit("5/minute")
 async def change_password(
+    request: Request,
     data: PasswordChange,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    # Verify existing password
-
-    password_valid = await run_in_threadpool(
-        verify_password,
-        data.current_password,
-        current_user.hashed_password,
-    )
-
-    if not password_valid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Current password is incorrect",
-        )
-
-    # Prevent reuse of the current password
-
-    same_password = await run_in_threadpool(
-        verify_password,
-        data.new_password,
-        current_user.hashed_password,
-    )
-
-    if same_password:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "New password must be different "
-                "from your current password"
-            ),
-        )
-
-    # Hash the new password
-
-    new_hashed_password = await run_in_threadpool(
-        hash_password,
-        data.new_password,
-    )
-
-    current_user.hashed_password = new_hashed_password
-
-    db.add(current_user)
-
-    # Save the new password
-
     try:
+        user = await verify_and_lock_user(
+            db,
+            current_user,
+            data.current_password,
+        )
+
+        same_password = await run_in_threadpool(
+            verify_password,
+            data.new_password,
+            user.hashed_password,
+        )
+
+        if same_password:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "New password must be different "
+                    "from your current password"
+                ),
+            )
+
+        user.hashed_password = await run_in_threadpool(
+            hash_password,
+            data.new_password,
+        )
+
         await db.commit()
 
-    except Exception as exc:
+    except HTTPException:
+        await db.rollback()
+        raise
+
+    except Exception:
         await db.rollback()
 
+        logger.warning(
+            "Failed to change account password"
+        )
+
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            status_code=500,
             detail="Unable to change password",
-        ) from exc
+        ) from None
 
     return {
         "message": "Password changed successfully",
+    }
+
+
+# ----------------------------------------
+# Permanently delete authenticated account
+# ----------------------------------------
+
+@router.delete("/me")
+@limiter.limit("3/minute")
+async def delete_account(
+    request: Request,
+    data: AccountDeletion,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    storage_paths: list[str] = []
+    storage_attempted = False
+
+    try:
+        # Verify password and lock account
+        user = await verify_and_lock_user(
+            db,
+            current_user,
+            data.current_password,
+        )
+
+        user_id = user.id
+
+        # Retrieve and lock owned resumes
+        result = await db.execute(
+            select(Resume)
+            .where(Resume.user_id == user_id)
+            .order_by(Resume.id)
+            .with_for_update()
+        )
+
+        resumes = result.scalars().all()
+
+        resume_ids = []
+
+        # Validate all storage paths before deletion
+        for resume in resumes:
+            validate_storage_path(
+                resume.file_path,
+                user_id,
+            )
+
+            resume_ids.append(resume.id)
+            storage_paths.append(resume.file_path)
+
+        if resume_ids:
+            # Delete associated job matches
+            await db.execute(
+                delete(JobMatch).where(
+                    JobMatch.resume_id.in_(resume_ids)
+                )
+            )
+
+            # Delete associated analyses
+            await db.execute(
+                delete(Analysis).where(
+                    Analysis.resume_id.in_(resume_ids)
+                )
+            )
+
+            # Delete owned resume records
+            await db.execute(
+                delete(Resume).where(
+                    Resume.user_id == user_id
+                )
+            )
+
+        # Delete user record
+        await db.delete(user)
+
+        # Check database constraints
+        await db.flush()
+
+        # Remove original files from private storage
+        if storage_paths:
+            storage_attempted = True
+
+            try:
+                removed_files = await run_in_threadpool(
+                    supabase.storage.from_("resumes").remove,
+                    storage_paths,
+                )
+
+                removed_paths = {
+                    item["name"]
+                    for item in removed_files
+                    if isinstance(item, dict)
+                    and isinstance(item.get("name"), str)
+                }
+
+                if not set(storage_paths).issubset(
+                    removed_paths
+                ):
+                    raise RuntimeError(
+                        "Incomplete storage deletion"
+                    )
+
+            except Exception:
+                logger.warning(
+                    "Account storage cleanup incomplete "
+                    "for user ID %s",
+                    user_id,
+                )
+
+                raise HTTPException(
+                    status_code=502,
+                    detail=(
+                        "Unable to confirm removal of all "
+                        "resume files. Please contact support."
+                    ),
+                ) from None
+
+        # Commit database deletion
+        await db.commit()
+
+    except HTTPException:
+        await db.rollback()
+        raise
+
+    except Exception:
+        await db.rollback()
+
+        if storage_attempted:
+            logger.error(
+                "Account deletion requires storage "
+                "reconciliation for user ID %s",
+                user_id,
+            )
+        else:
+            logger.warning(
+                "Failed to delete account"
+            )
+
+        raise HTTPException(
+            status_code=500,
+            detail="Unable to delete account",
+        ) from None
+
+    return {
+        "message": "Account deleted successfully",
     }
