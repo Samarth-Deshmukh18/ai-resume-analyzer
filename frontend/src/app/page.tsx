@@ -24,9 +24,7 @@ import {
   X,
 } from "lucide-react";
 
-// ==========================================
 // Navigation
-// ==========================================
 
 const navigation = [
   {
@@ -43,9 +41,7 @@ const navigation = [
   },
 ];
 
-// ==========================================
 // Features
-// ==========================================
 
 const features = [
   {
@@ -92,9 +88,7 @@ const features = [
   },
 ];
 
-// ==========================================
 // How it works
-// ==========================================
 
 const steps = [
   {
@@ -120,9 +114,7 @@ const steps = [
   },
 ];
 
-// ==========================================
 // Sample preview data
-// ==========================================
 
 const previewScores = [
   {
@@ -179,9 +171,7 @@ const platformBenefits = [
 
 type PreviewTab = "overview" | "feedback" | "job-match";
 
-// ==========================================
 // Reusable styles
-// ==========================================
 
 const primaryButton =
   "inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#115E59] hover:shadow-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-600";
@@ -189,9 +179,27 @@ const primaryButton =
 const secondaryButton =
   "inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-5 py-3 text-sm font-semibold text-slate-800 shadow-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-teal-300 hover:bg-teal-50/50 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-600";
 
-// ==========================================
+// Developer branding
+
+const developerLinkedIn =
+  "https://www.linkedin.com/in/samarth-deshmukh-120259330/";
+
+function DeveloperLink() {
+  return (
+    <a
+      href={developerLinkedIn}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label="Samarth Deshmukh on LinkedIn (opens in a new tab)"
+      className="inline-flex items-center gap-1 font-semibold text-teal-700 transition-colors hover:text-teal-900 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600"
+    >
+      Samarth Deshmukh
+      <ArrowUpRight size={14} aria-hidden="true" />
+    </a>
+  );
+}
+
 // Landing page
-// ==========================================
 
 export default function Home() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -220,9 +228,7 @@ export default function Home() {
   return (
     <div className="min-h-screen bg-[#FFFEFA] text-slate-900 selection:bg-teal-100 selection:text-teal-900">
 
-      {/* ======================================
-          Navigation
-      ====================================== */}
+      {/* Navigation */}
 
       <header className="sticky top-0 z-50 border-b border-slate-200/70 bg-[#FFFEFA]/90 backdrop-blur-xl">
         <div className="app-container">
@@ -348,9 +354,7 @@ export default function Home() {
         </div>
       </header>
 
-      {/* ======================================
-          Main content
-      ====================================== */}
+      {/* Main content */}
 
       <main>
         <div
@@ -382,9 +386,7 @@ export default function Home() {
           }}
         >
 
-          {/* ======================================
-              Hero section
-          ====================================== */}
+          {/* Hero section */}
 
           <section className="relative">
 
@@ -461,11 +463,17 @@ export default function Home() {
                     ))}
 
                   </div>
+
+                  {/* Developer signature */}
+
+                  <p className="mt-5 text-sm leading-6 text-slate-600">
+                    Designed &amp; developed by{" "}
+                    <DeveloperLink />
+                  </p>
+
                 </div>
 
-                {/* ======================================
-                    Interactive resume preview
-                ====================================== */}
+                {/* Interactive resume preview */}
 
                 <div
                   id="preview"
@@ -544,9 +552,7 @@ export default function Home() {
 
                       </div>
 
-                      {/* ======================================
-                          Overview tab
-                      ====================================== */}
+                      {/* Overview tab */}
 
                       {activeTab === "overview" && (
                         <div className="fade-in">
@@ -634,9 +640,7 @@ export default function Home() {
                         </div>
                       )}
 
-                      {/* ======================================
-                          AI feedback tab
-                      ====================================== */}
+                      {/* AI feedback tab */}
 
                       {activeTab === "feedback" && (
                         <div className="fade-in mt-7 space-y-4">
@@ -695,9 +699,7 @@ export default function Home() {
                         </div>
                       )}
 
-                      {/* ======================================
-                          Job match tab
-                      ====================================== */}
+                      {/* Job match tab */}
 
                       {activeTab === "job-match" && (
                         <div className="fade-in mt-7">
@@ -810,9 +812,7 @@ export default function Home() {
             </div>
           </section>
 
-          {/* ======================================
-              Features section
-          ====================================== */}
+          {/* Features section */}
 
           <section
             id="features"
@@ -873,9 +873,7 @@ export default function Home() {
             </div>
           </section>
 
-          {/* ======================================
-              How it works
-          ====================================== */}
+          {/* How it works */}
 
           <section
             id="how-it-works"
@@ -945,9 +943,7 @@ export default function Home() {
             </div>
           </section>
 
-          {/* ======================================
-              About section
-          ====================================== */}
+          {/* About section */}
 
           <section
             id="about"
@@ -1018,9 +1014,7 @@ export default function Home() {
             </div>
           </section>
 
-          {/* ======================================
-              Call to action
-          ====================================== */}
+          {/* Call to action */}
 
           <section className="py-16 sm:py-24">
 
@@ -1090,9 +1084,7 @@ export default function Home() {
         </div>
       </main>
 
-      {/* ======================================
-          Footer
-      ====================================== */}
+      {/* Footer */}
 
       <footer className="border-t border-slate-200/80 bg-[#FFFEFA]">
 
@@ -1162,13 +1154,18 @@ export default function Home() {
             </nav>
           </div>
 
-          {/* Copyright */}
+          {/* Copyright and developer credit */}
 
-          <div className="border-t border-slate-200/80 py-6">
+          <div className="flex flex-col gap-2 border-t border-slate-200/80 py-6 sm:flex-row sm:items-center sm:justify-between">
 
             <p className="text-sm text-slate-500">
               © {new Date().getFullYear()} AI Resume Analyzer.
               All rights reserved.
+            </p>
+
+            <p className="text-sm leading-6 text-slate-600">
+              Built by{" "}
+              <DeveloperLink />
             </p>
 
           </div>
