@@ -1,13 +1,24 @@
-
 "use client";
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useRouter } from "next/navigation";
 
+import DeleteAccount from "./DeleteAccount";
+
+// ==========================================
+// API configuration
+// ==========================================
+
 const API_URL =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") ||
   "http://127.0.0.1:8000/api/v1";
+
+const REQUEST_TIMEOUT = 30000;
+
+// ==========================================
+// Type definitions
+// ==========================================
 
 interface UserProfile {
   id: number;
@@ -19,10 +30,47 @@ interface UserProfile {
   total_job_matches: number;
 }
 
+// ==========================================
+// Reusable styles
+// ==========================================
+
+const inputStyle =
+  "w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm text-zinc-900 outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:cursor-not-allowed disabled:opacity-50";
+
+const readOnlyInputStyle =
+  "w-full rounded-lg border border-zinc-200 bg-zinc-100 px-4 py-3 text-sm text-zinc-600 outline-none";
+
+const primaryButtonStyle =
+  "rounded-lg bg-zinc-900 px-5 py-3 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-400";
+
+const secondaryButtonStyle =
+  "rounded-lg border border-zinc-300 bg-white px-5 py-3 text-sm font-medium text-zinc-900 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-50";
+
+const sectionStyle =
+  "rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-8";
+
+const errorStyle =
+  "rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700";
+
+const successStyle =
+  "rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700";
+
+// ==========================================
+// API error handling
+// ==========================================
+
 async function getErrorMessage(
   response: Response,
   fallback: string
 ): Promise<string> {
+  if (response.status === 429) {
+    return "Too many requests. Please wait a minute and try again.";
+  }
+
+  if (response.status >= 500) {
+    return fallback;
+  }
+
   try {
     const data = await response.json();
 
@@ -31,7 +79,11 @@ async function getErrorMessage(
     }
 
     if (Array.isArray(data?.detail)) {
-      return data.detail[0]?.msg || fallback;
+      const message = data.detail[0]?.msg;
+
+      if (typeof message === "string") {
+        return message.replace(/^Value error, /, "");
+      }
     }
 
     return fallback;
@@ -39,6 +91,86 @@ async function getErrorMessage(
     return fallback;
   }
 }
+
+// ==========================================
+// Network error handling
+// ==========================================
+
+function getRequestError(
+  error: unknown,
+  fallback: string
+): string {
+  if (
+    error instanceof Error &&
+    (
+      error.name === "AbortError" ||
+      error.name === "TimeoutError"
+    )
+  ) {
+    return "The request timed out. Please try again.";
+  }
+
+  if (error instanceof TypeError) {
+    return "Unable to connect to the server. Please check your connection.";
+  }
+
+  if (error instanceof Error) {
+    return error.message;
+  }
+
+  return fallback;
+}
+
+// ==========================================
+// Profile data validation
+// ==========================================
+
+function isValidProfile(
+  data: unknown
+): data is UserProfile {
+  if (
+    typeof data !== "object" ||
+    data === null
+  ) {
+    return false;
+  }
+
+  const profile = data as Record<string, unknown>;
+
+  return (
+    typeof profile.id === "number" &&
+    Number.isInteger(profile.id) &&
+    profile.id > 0 &&
+
+    typeof profile.email === "string" &&
+
+    (
+      profile.full_name === null ||
+      typeof profile.full_name === "string"
+    ) &&
+
+    (
+      profile.created_at === null ||
+      typeof profile.created_at === "string"
+    ) &&
+
+    typeof profile.total_resumes === "number" &&
+    Number.isInteger(profile.total_resumes) &&
+    profile.total_resumes >= 0 &&
+
+    typeof profile.total_analyses === "number" &&
+    Number.isInteger(profile.total_analyses) &&
+    profile.total_analyses >= 0 &&
+
+    typeof profile.total_job_matches === "number" &&
+    Number.isInteger(profile.total_job_matches) &&
+    profile.total_job_matches >= 0
+  );
+}
+
+// ==========================================
+// Generate avatar initials
+// ==========================================
 
 function getInitials(
   fullName: string | null,
@@ -60,6 +192,10 @@ function getInitials(
   ).toUpperCase();
 }
 
+// ==========================================
+// Account creation date formatting
+// ==========================================
+
 function formatDate(date: string | null): string {
   if (!date) {
     return "Not available";
@@ -78,22 +214,44 @@ function formatDate(date: string | null): string {
   });
 }
 
+// ==========================================
+// Normalize full name
+// ==========================================
+
+function normalizeName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
+// ==========================================
+// Profile page
+// ==========================================
+
 export default function ProfilePage() {
   const router = useRouter();
+
+  // Prevent duplicate requests
 
   const profileRequest = useRef(false);
   const passwordRequest = useRef(false);
 
+  // Profile information
+
   const [profile, setProfile] =
     useState<UserProfile | null>(null);
 
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
-  const [refreshKey, setRefreshKey] = useState(0);
+  const [loading, setLoading] =
+    useState(true);
 
-  // Profile states
+  const [loadError, setLoadError] =
+    useState("");
 
-  const [fullName, setFullName] = useState("");
+  const [refreshKey, setRefreshKey] =
+    useState(0);
+
+  // Profile editing
+
+  const [fullName, setFullName] =
+    useState("");
 
   const [savingProfile, setSavingProfile] =
     useState(false);
@@ -104,7 +262,7 @@ export default function ProfilePage() {
   const [profileSuccess, setProfileSuccess] =
     useState("");
 
-  // Password states
+  // Password management
 
   const [currentPassword, setCurrentPassword] =
     useState("");
@@ -124,15 +282,30 @@ export default function ProfilePage() {
   const [passwordError, setPasswordError] =
     useState("");
 
+  // ========================================
   // Retrieve authenticated user profile
+  // ========================================
 
   useEffect(() => {
     const controller = new AbortController();
 
+    let active = true;
+    let timedOut = false;
+
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, REQUEST_TIMEOUT);
+
     async function fetchProfile() {
       const token = localStorage.getItem("token");
 
-      if (!token) {
+      if (
+        !token ||
+        token === "undefined" ||
+        token === "null"
+      ) {
+        localStorage.removeItem("token");
         router.replace("/login");
         return;
       }
@@ -147,11 +320,18 @@ export default function ProfilePage() {
             method: "GET",
             headers: {
               Authorization: `Bearer ${token}`,
+              Accept: "application/json",
             },
             cache: "no-store",
             signal: controller.signal,
           }
         );
+
+        if (!active) {
+          return;
+        }
+
+        // Invalid, expired or revoked session
 
         if (response.status === 401) {
           localStorage.removeItem("token");
@@ -168,88 +348,134 @@ export default function ProfilePage() {
           );
         }
 
-        const data = await response.json();
+        const data: unknown = await response.json();
 
-        if (
-          !data ||
-          !Number.isInteger(data.id) ||
-          typeof data.email !== "string" ||
-          (
-            data.full_name !== null &&
-            typeof data.full_name !== "string"
-          ) ||
-          (
-            data.created_at !== null &&
-            typeof data.created_at !== "string"
-          ) ||
-          !Number.isInteger(data.total_resumes) ||
-          !Number.isInteger(data.total_analyses) ||
-          !Number.isInteger(data.total_job_matches)
-        ) {
+        if (!isValidProfile(data)) {
           throw new Error(
             "The server returned invalid profile data."
           );
         }
 
-        if (!controller.signal.aborted) {
+        if (active) {
           setProfile(data);
           setFullName(data.full_name || "");
         }
-      } catch (err) {
-        if (controller.signal.aborted) {
+      } catch (error) {
+        if (!active) {
+          return;
+        }
+
+        if (timedOut) {
+          setLoadError(
+            "The server took too long to respond. Please try again."
+          );
+
           return;
         }
 
         setLoadError(
-          err instanceof TypeError
-            ? "Unable to connect to the server."
-            : err instanceof Error
-              ? err.message
-              : "Unable to load your profile."
+          getRequestError(
+            error,
+            "Unable to load your profile."
+          )
         );
       } finally {
-        if (!controller.signal.aborted) {
+        window.clearTimeout(timeout);
+
+        if (active) {
           setLoading(false);
         }
       }
     }
 
-    fetchProfile();
+    void fetchProfile();
 
     return () => {
+      active = false;
+      window.clearTimeout(timeout);
       controller.abort();
     };
   }, [router, refreshKey]);
 
+  // ========================================
+  // Detect logout from another browser tab
+  // ========================================
+
+  useEffect(() => {
+    const handleStorageChange = (
+      event: StorageEvent
+    ) => {
+      if (
+        (event.key === "token" && !event.newValue) ||
+        event.key === null
+      ) {
+        router.replace("/login");
+        return;
+      }
+
+      if (
+        event.key === "token" &&
+        event.newValue !== event.oldValue
+      ) {
+        window.location.reload();
+      }
+    };
+
+    window.addEventListener(
+      "storage",
+      handleStorageChange
+    );
+
+    return () => {
+      window.removeEventListener(
+        "storage",
+        handleStorageChange
+      );
+    };
+  }, [router]);
+
+  // ========================================
   // Logout
+  // ========================================
 
   const handleLogout = () => {
     localStorage.removeItem("token");
+
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmPassword("");
+    setShowPasswords(false);
+
     router.replace("/login");
   };
 
-  // Update profile information
+  // ========================================
+  // Update personal information
+  // ========================================
 
   const handleProfileUpdate = async (
     event: FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
 
-    if (profileRequest.current || !profile) {
+    if (
+      profileRequest.current ||
+      passwordRequest.current ||
+      !profile
+    ) {
       return;
     }
 
     setProfileError("");
     setProfileSuccess("");
 
-    const cleanedName = fullName
-      .trim()
-      .replace(/\s+/g, " ");
+    const cleanedName = normalizeName(fullName);
 
     if (!cleanedName) {
       setProfileError(
         "Please enter your full name."
       );
+
       return;
     }
 
@@ -257,6 +483,7 @@ export default function ProfilePage() {
       setProfileError(
         "Full name must not exceed 100 characters."
       );
+
       return;
     }
 
@@ -264,6 +491,7 @@ export default function ProfilePage() {
       setProfileError(
         "Your profile is already up to date."
       );
+
       return;
     }
 
@@ -275,7 +503,14 @@ export default function ProfilePage() {
     }
 
     profileRequest.current = true;
+
     setSavingProfile(true);
+
+    const controller = new AbortController();
+
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+    }, REQUEST_TIMEOUT);
 
     try {
       const response = await fetch(
@@ -289,6 +524,7 @@ export default function ProfilePage() {
           body: JSON.stringify({
             full_name: cleanedName,
           }),
+          signal: controller.signal,
         }
       );
 
@@ -331,54 +567,71 @@ export default function ProfilePage() {
       setProfileSuccess(
         "Profile updated successfully."
       );
-    } catch (err) {
+    } catch (error) {
       setProfileError(
-        err instanceof TypeError
-          ? "Unable to connect to the server."
-          : err instanceof Error
-            ? err.message
-            : "Unable to update your profile."
+        getRequestError(
+          error,
+          "Unable to update your profile."
+        )
       );
     } finally {
+      window.clearTimeout(timeout);
+
       profileRequest.current = false;
+
       setSavingProfile(false);
     }
   };
 
-  // Reset profile changes
+  // ========================================
+  // Reset profile form
+  // ========================================
 
   const handleResetProfile = () => {
     setFullName(profile?.full_name || "");
+
     setProfileError("");
     setProfileSuccess("");
   };
 
-  // Reset password form
+  // ========================================
+  // Clear password fields
+  // ========================================
 
   const clearPasswordFields = () => {
     setCurrentPassword("");
     setNewPassword("");
     setConfirmPassword("");
+
     setShowPasswords(false);
+    setPasswordError("");
   };
 
+  // ========================================
   // Change account password
+  // ========================================
 
   const handlePasswordChange = async (
     event: FormEvent<HTMLFormElement>
   ) => {
     event.preventDefault();
 
-    if (passwordRequest.current) {
+    if (
+      passwordRequest.current ||
+      profileRequest.current
+    ) {
       return;
     }
 
     setPasswordError("");
 
+    // Validate current password
+
     if (!currentPassword) {
       setPasswordError(
         "Please enter your current password."
       );
+
       return;
     }
 
@@ -389,13 +642,17 @@ export default function ProfilePage() {
       setPasswordError(
         "Current password exceeds the permitted length."
       );
+
       return;
     }
+
+    // Validate new password
 
     if (!newPassword.trim()) {
       setPasswordError(
         "Please enter a valid new password."
       );
+
       return;
     }
 
@@ -403,6 +660,7 @@ export default function ProfilePage() {
       setPasswordError(
         "New password must contain at least 8 characters."
       );
+
       return;
     }
 
@@ -411,22 +669,29 @@ export default function ProfilePage() {
         .length > 72
     ) {
       setPasswordError(
-        "New password is too long."
+        "New password must not exceed 72 bytes."
       );
+
       return;
     }
+
+    // Prevent password reuse
 
     if (currentPassword === newPassword) {
       setPasswordError(
         "New password must be different from your current password."
       );
+
       return;
     }
+
+    // Confirm password
 
     if (newPassword !== confirmPassword) {
       setPasswordError(
         "New passwords do not match."
       );
+
       return;
     }
 
@@ -438,7 +703,14 @@ export default function ProfilePage() {
     }
 
     passwordRequest.current = true;
+
     setChangingPassword(true);
+
+    const controller = new AbortController();
+
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+    }, REQUEST_TIMEOUT);
 
     try {
       const response = await fetch(
@@ -453,17 +725,22 @@ export default function ProfilePage() {
             current_password: currentPassword,
             new_password: newPassword,
           }),
+          signal: controller.signal,
         }
       );
+
+      // Session expired
 
       if (response.status === 401) {
         handleLogout();
         return;
       }
 
+      // Rate limit exceeded
+
       if (response.status === 429) {
         throw new Error(
-          "Too many attempts. Please try again later."
+          "Too many password change attempts. Please wait a minute."
         );
       }
 
@@ -477,46 +754,80 @@ export default function ProfilePage() {
       }
 
       // Password changed successfully.
-      // All previously issued tokens are now invalid.
+      // Previously issued tokens are invalid.
 
       clearPasswordFields();
+
       handleLogout();
-    } catch (err) {
+    } catch (error) {
+      if (
+        error instanceof TypeError ||
+        (
+          error instanceof Error &&
+          error.name === "AbortError"
+        )
+      ) {
+        clearPasswordFields();
+
+        setPasswordError(
+          "Unable to confirm the password change. Try logging in with your new password before retrying."
+        );
+
+        return;
+      }
+
       setPasswordError(
-        err instanceof TypeError
-          ? "Unable to connect to the server."
-          : err instanceof Error
-            ? err.message
-            : "Unable to change your password."
+        getRequestError(
+          error,
+          "Unable to change your password."
+        )
       );
     } finally {
+      window.clearTimeout(timeout);
+
       passwordRequest.current = false;
+
       setChangingPassword(false);
     }
   };
 
+  // ========================================
   // Loading screen
+  // ========================================
 
   if (loading) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-zinc-100">
-        <p
+
+        <div
           role="status"
-          className="text-sm text-zinc-600"
+          className="flex flex-col items-center gap-4"
         >
-          Loading your profile...
-        </p>
+
+          <div
+            aria-hidden="true"
+            className="h-8 w-8 animate-spin rounded-full border-4 border-zinc-200 border-t-zinc-800"
+          />
+
+          <p className="text-sm text-zinc-600">
+            Loading your profile...
+          </p>
+
+        </div>
+
       </main>
     );
   }
 
-  // Profile error screen
+  // ========================================
+  // Error screen
+  // ========================================
 
   if (loadError || !profile) {
     return (
       <main className="flex min-h-screen items-center justify-center bg-zinc-100 px-5">
 
-        <div className="w-full max-w-md rounded-xl bg-white p-8 text-center shadow-sm">
+        <div className="w-full max-w-md rounded-xl border border-zinc-200 bg-white p-8 text-center shadow-sm">
 
           <h1 className="text-xl font-semibold text-zinc-900">
             Unable to load profile
@@ -533,10 +844,14 @@ export default function ProfilePage() {
 
             <button
               type="button"
-              onClick={() =>
-                setRefreshKey((previous) => previous + 1)
-              }
-              className="rounded-lg bg-zinc-900 px-5 py-2 text-sm text-white hover:bg-zinc-700"
+              onClick={() => {
+                setLoading(true);
+
+                setRefreshKey(
+                  (previous) => previous + 1
+                );
+              }}
+              className={primaryButtonStyle}
             >
               Try Again
             </button>
@@ -544,20 +859,28 @@ export default function ProfilePage() {
             <button
               type="button"
               onClick={() => router.push("/dashboard")}
-              className="rounded-lg border border-zinc-300 px-5 py-2 text-sm text-zinc-900 hover:bg-zinc-100"
+              className={secondaryButtonStyle}
             >
               Dashboard
             </button>
 
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="rounded-lg border border-red-200 px-5 py-3 text-sm font-medium text-red-600 hover:bg-red-50"
+            >
+              Logout
+            </button>
+
           </div>
-
         </div>
-
       </main>
     );
   }
 
+  // ========================================
   // Account statistics
+  // ========================================
 
   const statistics = [
     {
@@ -583,22 +906,27 @@ export default function ProfilePage() {
   const busy = savingProfile || changingPassword;
 
   const nameChanged =
-    fullName.trim().replace(/\s+/g, " ") !==
+    normalizeName(fullName) !==
     (profile.full_name || "");
 
-  // Page layout
+  // ========================================
+  // Profile page layout
+  // ========================================
 
   return (
     <main className="min-h-screen bg-zinc-100 px-5 py-8 text-zinc-900">
 
       <div className="mx-auto max-w-5xl">
 
-        {/* Header */}
+        {/* ==================================
+            Header
+        ================================== */}
 
         <header className="mb-8 flex flex-wrap items-center justify-between gap-5">
 
           <div>
-            <h1 className="text-3xl font-bold">
+
+            <h1 className="text-3xl font-bold tracking-tight">
               Profile and Settings
             </h1>
 
@@ -606,6 +934,7 @@ export default function ProfilePage() {
               Manage your personal information and
               account security.
             </p>
+
           </div>
 
           <div className="flex flex-wrap gap-3">
@@ -614,7 +943,7 @@ export default function ProfilePage() {
               type="button"
               onClick={() => router.push("/dashboard")}
               disabled={busy}
-              className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+              className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:opacity-50"
             >
               Dashboard
             </button>
@@ -623,7 +952,7 @@ export default function ProfilePage() {
               type="button"
               onClick={handleLogout}
               disabled={busy}
-              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-red-700 disabled:opacity-50"
             >
               Logout
             </button>
@@ -632,13 +961,15 @@ export default function ProfilePage() {
 
         </header>
 
-        {/* Profile overview */}
+        {/* ==================================
+            Profile overview
+        ================================== */}
 
-        <section className="mb-6 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-8">
+        <section className={`${sectionStyle} mb-6`}>
 
           <div className="flex flex-wrap items-center gap-5">
 
-            {/* User avatar */}
+            {/* Avatar */}
 
             <div
               aria-hidden="true"
@@ -650,7 +981,7 @@ export default function ProfilePage() {
               )}
             </div>
 
-            {/* User details */}
+            {/* Account information */}
 
             <div className="min-w-0 flex-1">
 
@@ -673,18 +1004,22 @@ export default function ProfilePage() {
 
           </div>
 
-          {/* Missing name notification */}
+          {/* Incomplete profile reminder */}
 
           {!profile.full_name && (
             <div className="mt-6 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">
+
               Complete your profile by adding your full
               name below.
+
             </div>
           )}
 
         </section>
 
-        {/* Account statistics */}
+        {/* ==================================
+            Account statistics
+        ================================== */}
 
         <div className="mb-6 grid grid-cols-1 gap-5 sm:grid-cols-3">
 
@@ -697,28 +1032,30 @@ export default function ProfilePage() {
               className="rounded-xl border border-zinc-200 bg-white p-6 text-left shadow-sm transition hover:border-zinc-400 hover:shadow-md disabled:opacity-50"
             >
 
-              <p className="text-sm text-zinc-600">
+              <span className="block text-sm text-zinc-600">
                 {item.label}
-              </p>
+              </span>
 
-              <p
-                className={`mt-2 text-3xl font-bold ${item.color}`}
+              <span
+                className={`mt-2 block text-3xl font-bold ${item.color}`}
               >
                 {item.value}
-              </p>
+              </span>
 
-              <p className="mt-3 text-xs font-medium text-zinc-500">
+              <span className="mt-3 block text-xs font-medium text-zinc-500">
                 View details →
-              </p>
+              </span>
 
             </button>
           ))}
 
         </div>
 
-        {/* Personal information */}
+        {/* ==================================
+            Personal information
+        ================================== */}
 
-        <section className="mb-6 rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-8">
+        <section className={`${sectionStyle} mb-6`}>
 
           <h2 className="text-xl font-semibold">
             Personal Information
@@ -737,6 +1074,7 @@ export default function ProfilePage() {
             {/* Full name */}
 
             <div>
+
               <label
                 htmlFor="fullName"
                 className="mb-2 block text-sm font-medium"
@@ -756,16 +1094,19 @@ export default function ProfilePage() {
                 disabled={busy}
                 onChange={(event) => {
                   setFullName(event.target.value);
+
                   setProfileError("");
                   setProfileSuccess("");
                 }}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
+                className={inputStyle}
               />
+
             </div>
 
-            {/* Email address */}
+            {/* Registered email */}
 
             <div>
+
               <label
                 htmlFor="profileEmail"
                 className="mb-2 block text-sm font-medium"
@@ -778,18 +1119,20 @@ export default function ProfilePage() {
                 type="email"
                 value={profile.email}
                 readOnly
-                className="w-full rounded-lg border border-zinc-200 bg-zinc-100 px-4 py-3 text-sm text-zinc-600 outline-none"
+                className={readOnlyInputStyle}
               />
 
               <p className="mt-2 text-xs text-zinc-500">
                 Your registered email address cannot be
                 changed here.
               </p>
+
             </div>
 
             {/* Account creation date */}
 
             <div>
+
               <label
                 htmlFor="createdAt"
                 className="mb-2 block text-sm font-medium"
@@ -802,8 +1145,9 @@ export default function ProfilePage() {
                 type="text"
                 value={formatDate(profile.created_at)}
                 readOnly
-                className="w-full rounded-lg border border-zinc-200 bg-zinc-100 px-4 py-3 text-sm text-zinc-600 outline-none"
+                className={readOnlyInputStyle}
               />
+
             </div>
 
             {/* Profile error */}
@@ -811,7 +1155,7 @@ export default function ProfilePage() {
             {profileError && (
               <div
                 role="alert"
-                className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                className={errorStyle}
               >
                 {profileError}
               </div>
@@ -822,7 +1166,7 @@ export default function ProfilePage() {
             {profileSuccess && (
               <div
                 role="status"
-                className="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700"
+                className={successStyle}
               >
                 {profileSuccess}
               </div>
@@ -839,7 +1183,7 @@ export default function ProfilePage() {
                   !fullName.trim() ||
                   !nameChanged
                 }
-                className="rounded-lg bg-zinc-900 px-5 py-3 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-400"
+                className={primaryButtonStyle}
               >
                 {savingProfile
                   ? "Saving..."
@@ -850,20 +1194,20 @@ export default function ProfilePage() {
                 type="button"
                 onClick={handleResetProfile}
                 disabled={busy}
-                className="rounded-lg border border-zinc-300 px-5 py-3 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50"
+                className={secondaryButtonStyle}
               >
                 Cancel
               </button>
 
             </div>
-
           </form>
-
         </section>
 
-        {/* Account security */}
+        {/* ==================================
+            Account security
+        ================================== */}
 
-        <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm sm:p-8">
+        <section className={sectionStyle}>
 
           <h2 className="text-xl font-semibold">
             Change Password
@@ -874,7 +1218,7 @@ export default function ProfilePage() {
             account password.
           </p>
 
-          <p className="mt-2 text-xs text-zinc-500">
+          <p className="mt-2 text-xs leading-5 text-zinc-500">
             Changing your password will sign you out of
             all active sessions. You will need to log in
             again using your new password.
@@ -888,6 +1232,7 @@ export default function ProfilePage() {
             {/* Current password */}
 
             <div>
+
               <label
                 htmlFor="currentPassword"
                 className="mb-2 block text-sm font-medium"
@@ -905,16 +1250,21 @@ export default function ProfilePage() {
                 required
                 disabled={busy}
                 onChange={(event) => {
-                  setCurrentPassword(event.target.value);
+                  setCurrentPassword(
+                    event.target.value
+                  );
+
                   setPasswordError("");
                 }}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
+                className={inputStyle}
               />
+
             </div>
 
             {/* New password */}
 
             <div>
+
               <label
                 htmlFor="newPassword"
                 className="mb-2 block text-sm font-medium"
@@ -934,9 +1284,10 @@ export default function ProfilePage() {
                 aria-describedby="passwordHelp"
                 onChange={(event) => {
                   setNewPassword(event.target.value);
+
                   setPasswordError("");
                 }}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
+                className={inputStyle}
               />
 
               <p
@@ -945,11 +1296,13 @@ export default function ProfilePage() {
               >
                 Use at least 8 characters.
               </p>
+
             </div>
 
             {/* Confirm new password */}
 
             <div>
+
               <label
                 htmlFor="confirmPassword"
                 className="mb-2 block text-sm font-medium"
@@ -967,14 +1320,18 @@ export default function ProfilePage() {
                 required
                 disabled={busy}
                 onChange={(event) => {
-                  setConfirmPassword(event.target.value);
+                  setConfirmPassword(
+                    event.target.value
+                  );
+
                   setPasswordError("");
                 }}
-                className="w-full rounded-lg border border-zinc-300 bg-white px-4 py-3 text-sm outline-none transition placeholder:text-zinc-400 focus:border-zinc-900 focus:ring-1 focus:ring-zinc-900 disabled:opacity-50"
+                className={inputStyle}
               />
+
             </div>
 
-            {/* Show passwords */}
+            {/* Password visibility toggle */}
 
             <div className="flex items-center gap-2">
 
@@ -984,7 +1341,9 @@ export default function ProfilePage() {
                 checked={showPasswords}
                 disabled={busy}
                 onChange={(event) =>
-                  setShowPasswords(event.target.checked)
+                  setShowPasswords(
+                    event.target.checked
+                  )
                 }
                 className="h-4 w-4 cursor-pointer accent-zinc-900"
               />
@@ -1003,7 +1362,7 @@ export default function ProfilePage() {
             {passwordError && (
               <div
                 role="alert"
-                className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700"
+                className={errorStyle}
               >
                 {passwordError}
               </div>
@@ -1021,7 +1380,7 @@ export default function ProfilePage() {
                   !newPassword ||
                   !confirmPassword
                 }
-                className="rounded-lg bg-zinc-900 px-5 py-3 text-sm font-medium text-white transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:bg-zinc-400"
+                className={primaryButtonStyle}
               >
                 {changingPassword
                   ? "Updating Password..."
@@ -1031,23 +1390,28 @@ export default function ProfilePage() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => {
-                  clearPasswordFields();
-                  setPasswordError("");
-                }}
-                className="rounded-lg border border-zinc-300 px-5 py-3 text-sm font-medium hover:bg-zinc-100 disabled:opacity-50"
+                onClick={clearPasswordFields}
+                className={secondaryButtonStyle}
               >
                 Clear
               </button>
 
             </div>
-
           </form>
-
         </section>
 
-      </div>
+        {/* ==================================
+            Account deletion
+        ================================== */}
 
+        <fieldset
+          disabled={busy}
+          className="min-w-0 border-0 p-0"
+        >
+          <DeleteAccount />
+        </fieldset>
+
+      </div>
     </main>
   );
 }
