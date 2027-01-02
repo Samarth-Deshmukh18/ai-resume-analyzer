@@ -1,7 +1,13 @@
 import re
 import unicodedata
 
-SCORING_VERSION = "1.2"
+
+SCORING_VERSION = "1.4"
+
+
+# ----------------------------------------
+# Resume section aliases
+# ----------------------------------------
 
 SECTION_ALIASES = {
     "skills": {
@@ -10,6 +16,7 @@ SECTION_ALIASES = {
         "skills and tools", "technical proficiencies",
         "skill set", "skills and competencies",
     },
+
     "experience": {
         "experience", "work experience",
         "professional experience", "internship",
@@ -22,12 +29,14 @@ SECTION_ALIASES = {
         "internships and work experience",
         "work experience and internships",
     },
+
     "education": {
         "education", "academic qualifications",
         "academic background", "educational qualifications",
         "academic profile", "qualifications",
         "education and qualifications",
     },
+
     "projects": {
         "projects", "academic projects", "personal projects",
         "technical projects", "key projects",
@@ -35,6 +44,7 @@ SECTION_ALIASES = {
         "major projects", "research projects",
         "projects and research",
     },
+
     "certifications": {
         "certifications", "certificates", "licenses",
         "courses", "certifications and training",
@@ -42,20 +52,24 @@ SECTION_ALIASES = {
         "training and certifications",
         "professional certifications",
     },
+
     "summary": {
         "summary", "professional summary", "profile",
         "career objective", "objective", "about me",
         "profile summary", "personal statement",
     },
+
     "achievements": {
         "achievements", "awards", "honors", "honours",
         "awards and achievements", "honors and awards",
         "honours and awards", "accomplishments",
         "awards and honors", "awards and honours",
     },
+
     "contact": {
         "contact", "contact information", "contact details",
     },
+
     "other": {
         "interests", "hobbies", "languages",
         "spoken languages", "language proficiency",
@@ -66,6 +80,11 @@ SECTION_ALIASES = {
         "activities", "leadership",
     },
 }
+
+
+# ----------------------------------------
+# Skill category labels
+# ----------------------------------------
 
 SKILL_LABELS = {
     "languages", "programming languages", "coding languages",
@@ -81,14 +100,25 @@ SKILL_LABELS = {
 }
 
 
+# ----------------------------------------
+# Normalize section headings
+# ----------------------------------------
+
 def normalize_heading(value: str) -> str:
     value = unicodedata.normalize("NFKC", value).casefold()
+
     value = value.strip(" \t:–—-•▪●")
 
     return re.sub(
-        r"\s+", " ", value.replace("&", " and ")
+        r"\s+",
+        " ",
+        value.replace("&", " and "),
     ).strip()
 
+
+# ----------------------------------------
+# Build section lookup table
+# ----------------------------------------
 
 HEADING_MAP = {
     normalize_heading(alias): section
@@ -97,8 +127,38 @@ HEADING_MAP = {
 }
 
 
+# ----------------------------------------
+# Flexible project heading detection
+# ----------------------------------------
+
+PROJECT_HEADING = re.compile(
+    r"(?:(?:featured|engineering|software|development|academic|personal|"
+    r"professional|technical|selected|relevant|major|key|research|"
+    r"notable|independent)\s+){1,4}projects?"
+)
+
+
+def detect_section(value: str) -> str | None:
+    heading = normalize_heading(value)
+
+    # Prioritize explicitly recognized headings.
+    if heading in HEADING_MAP:
+        return HEADING_MAP[heading]
+
+    # Recognize descriptive project headings.
+    if PROJECT_HEADING.fullmatch(heading):
+        return "projects"
+
+    return None
+
+
+# ----------------------------------------
+# Extract structured resume sections
+# ----------------------------------------
+
 def extract_sections(resume_text: str) -> dict[str, str]:
     sections: dict[str, list[str]] = {"header": []}
+
     current = "header"
 
     for raw_line in resume_text.splitlines():
@@ -110,6 +170,7 @@ def extract_sections(resume_text: str) -> dict[str, str]:
         heading, separator, inline = line.partition(":")
         label = normalize_heading(heading)
 
+        # Preserve skill categories inside the skills section.
         if (
             current == "skills"
             and separator
@@ -118,17 +179,21 @@ def extract_sections(resume_text: str) -> dict[str, str]:
             sections[current].append(line)
             continue
 
-        detected = HEADING_MAP.get(normalize_heading(line))
+        # Detect standalone headings.
+        detected = detect_section(line)
 
+        # Detect headings containing inline content.
         if detected is None and separator:
-            detected = HEADING_MAP.get(label)
+            detected = detect_section(heading)
 
         if detected is not None:
             current = detected
+
             sections.setdefault(current, [])
 
             if separator and inline.strip():
                 sections[current].append(inline.strip())
+
         else:
             sections[current].append(line)
 
@@ -137,6 +202,10 @@ def extract_sections(resume_text: str) -> dict[str, str]:
         for key, lines in sections.items()
     }
 
+
+# ----------------------------------------
+# Placeholder and empty content detection
+# ----------------------------------------
 
 PLACEHOLDERS = {
     "none", "n/a", "na", "not applicable",
@@ -155,6 +224,10 @@ def has_content(value: str) -> bool:
     )
 
 
+# ----------------------------------------
+# Standard scoring helper
+# ----------------------------------------
+
 def make_score(checks: dict[str, bool]) -> dict:
     return {
         "score": sum(checks.values()) * 5,
@@ -163,21 +236,26 @@ def make_score(checks: dict[str, bool]) -> dict:
     }
 
 
+# ========================================
 # STRUCTURE SCORING - 20 POINTS
+# ========================================
 
 def score_structure(sections: dict[str, str]) -> dict:
     return make_score({
         "Skills section": has_content(
             sections.get("skills", "")
         ),
+
         "Education or qualifications": any(
             has_content(sections.get(k, ""))
             for k in ("education", "certifications")
         ),
+
         "Experience or projects": any(
             has_content(sections.get(k, ""))
             for k in ("experience", "projects")
         ),
+
         "Organized sections": sum(
             has_content(v)
             for k, v in sections.items()
@@ -186,7 +264,9 @@ def score_structure(sections: dict[str, str]) -> dict:
     })
 
 
+# ========================================
 # SKILLS SCORING - 20 POINTS
+# ========================================
 
 SKILL_ALIASES = {
     "js": "javascript",
@@ -210,6 +290,10 @@ SKILL_ALIASES = {
 }
 
 
+# ----------------------------------------
+# Normalize individual skills
+# ----------------------------------------
+
 def normalize_skill(value: str) -> str:
     value = unicodedata.normalize(
         "NFKC", value
@@ -229,16 +313,59 @@ def normalize_skill(value: str) -> str:
     return SKILL_ALIASES.get(value, value)
 
 
+# ----------------------------------------
+# Extract distinct skills
+# ----------------------------------------
+
 def extract_skills(skills_text: str) -> list[str]:
     skills = set()
 
+    category_labels = SKILL_LABELS | {
+        "web and api development",
+        "web development",
+        "frontend development",
+        "backend development",
+        "databases and storage",
+        "development tools",
+        "security and core concepts",
+        "security",
+        "core concepts",
+        "cloud and devops",
+        "testing and debugging",
+        "programming and development",
+        "data science and analytics",
+        "artificial intelligence and machine learning",
+    }
+
+    category_pattern = "|".join(
+        re.escape(label).replace(r"\ and\ ", r"\s*(?:&|and)\s*")
+        for label in sorted(
+            category_labels,
+            key=len,
+            reverse=True,
+        )
+    )
+
     for line in skills_text.splitlines():
+        line = unicodedata.normalize("NFKC", line)
         line = line.strip(" \t-•–—▪●")
 
+        # Remove recognized category labels followed by a colon.
         label, separator, remainder = line.partition(":")
 
-        if separator and normalize_heading(label) in SKILL_LABELS:
+        if separator and normalize_heading(label) in category_labels:
             line = remainder
+
+        else:
+            # Handle table-style category labels without colons.
+            line = re.sub(
+                r"^(?:" + category_pattern + r")"
+                r"(?:\s*[:|–—]\s*|\s+)(?=\w)",
+                "",
+                line,
+                count=1,
+                flags=re.I,
+            )
 
         line = re.sub(
             r"\bHTML\s*/\s*CSS\b",
@@ -254,7 +381,7 @@ def extract_skills(skills_text: str) -> list[str]:
                 skill
                 and skill not in PLACEHOLDERS
                 and skill not in (
-                    SKILL_LABELS - {
+                    category_labels - {
                         "data analysis",
                         "machine learning",
                         "data science",
@@ -267,6 +394,10 @@ def extract_skills(skills_text: str) -> list[str]:
 
     return sorted(skills)
 
+
+# ----------------------------------------
+# Check whether a skill has supporting evidence
+# ----------------------------------------
 
 def skill_is_mentioned(skill: str, text: str) -> bool:
     variants = {skill} | {
@@ -292,6 +423,10 @@ def skill_is_mentioned(skill: str, text: str) -> bool:
     )
 
 
+# ----------------------------------------
+# Calculate skills score
+# ----------------------------------------
+
 def score_skills(sections: dict[str, str]) -> dict:
     skills = extract_skills(
         sections.get("skills", "")
@@ -315,12 +450,15 @@ def score_skills(sections: dict[str, str]) -> dict:
             "At least 1 supported skill": len(supported) >= 1,
             "At least 2 supported skills": len(supported) >= 2,
         }),
+
         "skills_detected": skills,
         "supported_skills": supported,
     }
 
 
+# ========================================
 # PROJECTS AND EXPERIENCE SCORING - 25 POINTS
+# ========================================
 
 ACTION_VERBS = set(
     "developed built created designed implemented managed led "
@@ -335,21 +473,31 @@ ACTION_VERBS = set(
     "planned facilitated".split()
 )
 
+
 ACTION_PATTERN = re.compile(
     r"\b(?:" + "|".join(sorted(ACTION_VERBS)) + r")\b"
 )
 
 
+# ----------------------------------------
+# Normalize and deduplicate content lines
+# ----------------------------------------
+
 def content_lines(content: str) -> list[str]:
     return list(dict.fromkeys(
         re.sub(
-            r"\s+", " ",
-            line.strip(" \t-•–—▪●")
+            r"\s+",
+            " ",
+            line.strip(" \t-•–—▪●"),
         ).casefold()
         for line in content.splitlines()
         if has_content(line)
     ))
 
+
+# ----------------------------------------
+# Evaluate projects and experience
+# ----------------------------------------
 
 def score_experience_projects(sections: dict[str, str]) -> dict:
     lines = content_lines(
@@ -360,7 +508,8 @@ def score_experience_projects(sections: dict[str, str]) -> dict:
     )
 
     action_lines = [
-        line for line in lines
+        line
+        for line in lines
         if ACTION_PATTERN.search(line)
     ]
 
@@ -392,7 +541,9 @@ def score_experience_projects(sections: dict[str, str]) -> dict:
     })
 
 
+# ========================================
 # EDUCATION SCORING - 15 POINTS
+# ========================================
 
 QUALIFICATION_PATTERN = re.compile(
     r"\b(?:bachelor(?:'s)?|master(?:'s)?|doctorate|ph\.?d|"
@@ -400,6 +551,7 @@ QUALIFICATION_PATTERN = re.compile(
     r"bca|mca|bba|mba|associate|diploma|degree|"
     r"certificate|certification|certified|hsc|ssc|high school)\b"
 )
+
 
 INSTITUTION_PATTERN = re.compile(
     r"\b(?:university|college|institute|school|academy|"
@@ -427,7 +579,9 @@ def score_education(sections: dict[str, str]) -> dict:
     })
 
 
+# ========================================
 # ACHIEVEMENTS SCORING - 15 POINTS
+# ========================================
 
 OUTCOME_PATTERN = re.compile(
     r"\b(?:improved|increased|reduced|saved|optimized|"
@@ -435,10 +589,12 @@ OUTCOME_PATTERN = re.compile(
     r"boosted|decreased)\b"
 )
 
+
 ACHIEVEMENT_PATTERN = re.compile(
     r"\b(?:achieved|won|winner|awarded|ranked|selected|"
     r"solved|completed|delivered)\b"
 )
+
 
 METRIC_PATTERN = re.compile(
     r"\b\d+(?:[.,]\d+)*\+?\s*(?:%|"
@@ -479,7 +635,9 @@ def score_achievements(sections: dict[str, str]) -> dict:
     })
 
 
+# ========================================
 # CONTACT SCORING - 5 POINTS
+# ========================================
 
 def score_contact(sections: dict[str, str]) -> dict:
     content = "\n".join(
@@ -494,7 +652,9 @@ def score_contact(sections: dict[str, str]) -> dict:
         )
     )
 
-    phone_pattern = r"(?<![\w.])\+?\d[\d ().-]{8,}\d(?![\w.])"
+    phone_pattern = (
+        r"(?<![\w.])\+?\d[\d ().-]{8,}\d(?![\w.])"
+    )
 
     phone_found = any(
         10 <= len(re.sub(r"\D", "", match)) <= 15
@@ -514,7 +674,9 @@ def score_contact(sections: dict[str, str]) -> dict:
             3 * int(email_found)
             + 2 * int(phone_found or profile_found)
         ),
+
         "max_score": 5,
+
         "checks": {
             "Email address present": email_found,
             "Phone number present": phone_found,
@@ -523,7 +685,9 @@ def score_contact(sections: dict[str, str]) -> dict:
     }
 
 
+# ========================================
 # FINAL RESUME SCORE - 100 POINTS
+# ========================================
 
 def calculate_resume_score(resume_text: str) -> dict:
     sections = extract_sections(resume_text)
@@ -539,12 +703,17 @@ def calculate_resume_score(resume_text: str) -> dict:
 
     return {
         "scoring_version": SCORING_VERSION,
+
         "overall_score": sum(
             item["score"]
             for item in breakdown.values()
         ),
+
         "max_score": 100,
+
         "breakdown": breakdown,
+
         "skills_detected": breakdown["skills"]["skills_detected"],
+
         "supported_skills": breakdown["skills"]["supported_skills"],
     }
